@@ -8,6 +8,7 @@ namespace Hipot\Utils\Helper;
 
 use Bitrix\Main\Application;
 use Bitrix\Main\Loader;
+use Bitrix\Main\UI\PageNavigation;
 use Bitrix\Main\Web\HttpClient;
 use Bitrix\Main\Web\Uri;
 use Hipot\Services\BitrixEngine;
@@ -115,6 +116,77 @@ trait ContextUtils
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * Перенаправляет явный запрос первой страницы на URL без PAGEN_1.
+	 * @param string $basePath Путь страницы от корня сайта, например /changelog/.
+	 */
+	public static function redirectFirstPaginationPage(string $basePath): void
+	{
+		$request = BitrixEngine::getInstance()->request;
+		if (
+			!in_array($request->getRequestMethod(), ['GET', 'HEAD'], true)
+			|| filter_var($request->getQuery('PAGEN_1'), FILTER_VALIDATE_INT) !== 1
+		) {
+			return;
+		}
+
+		$uri = new Uri($request->getRequestUri());
+		if (!in_array($uri->getPath(), [$basePath, rtrim($basePath, '/') . '/index.php'], true)) {
+			return;
+		}
+
+		$location = new Uri($basePath);
+		$query = $request->getQueryList()->toArray();
+		unset($query['PAGEN_1']);
+		$location->addParams($query);
+		\LocalRedirect($location->getUri(), false, '301 Moved Permanently');
+	}
+
+	/**
+	 * Выводит один фрагмент HTML и навигацию, обновляя переданный canonical URL.
+	 * @param callable $renderContent Функция, выводящая HTML с разделителями <!-- #BREAK# -->.
+	 * @param int $pageNumber Запрошенный номер страницы.
+	 * @param Uri $canonical Канонический URL страницы.
+	 * @param string $template Шаблон компонента bitrix:main.pagenavigation.
+	 */
+	public static function showPaginatedContent(
+		callable $renderContent,
+		int $pageNumber,
+		Uri $canonical,
+		string $template = '',
+	): void
+	{
+		$application = BitrixEngine::getAppD0();
+		if ($application->GetShowIncludeAreas()) {
+			$renderContent();
+			return;
+		}
+
+		$pages = explode('<!-- #BREAK# -->', self::captureOutput($renderContent));
+		$navigation = new class('PAGEN_1') extends PageNavigation {
+			public function addParams(Uri $uri, $sef, $page, $size = null): Uri
+			{
+				// Компонент передаёт --page-- при построении шаблона ссылки.
+				return $uri->addParams([$this->getId() => $page]);
+			}
+		};
+		$navigation->setPageSize(1)->setRecordCount(count($pages));
+		$currentPage = max(1, min($pageNumber, $navigation->getPageCount()));
+		$navigation->setCurrentPage($currentPage);
+
+		$navigation->clearParams($canonical, false);
+		if ($currentPage > 1) {
+			$navigation->addParams($canonical, false, $currentPage);
+		}
+
+		echo $pages[$navigation->getOffset()];
+		$application->IncludeComponent('bitrix:main.pagenavigation', $template, [
+			'NAV_OBJECT'  => $navigation,
+			'SEF_MODE'    => 'N',
+			'PAGE_WINDOW' => 7,
+		]);
 	}
 
 	/**
@@ -391,8 +463,12 @@ trait ContextUtils
 	private static function captureOutput(callable $callback): string
 	{
 		ob_start();
-		$callback();
-		return ob_get_clean();
+		try {
+			$callback();
+			return (string)ob_get_contents();
+		} finally {
+			ob_end_clean();
+		}
 	}
 
 	/**

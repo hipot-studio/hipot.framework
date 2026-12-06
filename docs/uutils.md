@@ -55,6 +55,8 @@ $slug = UUtils::TranslitText('Новая запись');
 | `getGeoIpDataByIp(string $ip): ?GeoIp\Data` | Читает геоданные Bitrix на текущем языке. При исключении пишет в журнал и возвращает `null`. |
 | `getCountryByIp(string $ip): string` | Извлекает код страны. При отсутствии данных возвращает пустую строку. |
 | `isPageNavigation(): bool` | Проверяет GET и POST параметры `PAGEN_1` — `PAGEN_3`. Условие срабатывает при значении больше 1. |
+| `redirectFirstPaginationPage(string $basePath): void` | Для GET и HEAD с `PAGEN_1=1` перенаправляет с указанного пути или его `index.php` на базовый URL с кодом 301. Сохраняет остальные параметры запроса. |
+| `showPaginatedContent(callable $renderContent, int $pageNumber, Uri $canonical, string $template = ''): void` | Делит HTML по маркеру `<!-- #BREAK# -->`, выводит выбранный фрагмент и подключает `bitrix:main.pagenavigation` с указанным шаблоном. Пустая строка выбирает стандартный шаблон Bitrix. |
 | `isAjaxRequest(BitrixEngine $bitrixEngine): bool` | Учитывает штатный признак AJAX, параметры `testajax`, `is_ajax_post`, `via_ajax` со значением `Y` и заголовки AJAX. |
 | `siteIdDirs(array $dirs): bool` | Проверяет, подходит ли текущая страница хотя бы под одну директорию по `CSite::InDir()`. |
 | `setUriToBitrixCurPage(string $uri): void` | Меняет текущую страницу в приложении, заменяет `$_GET` разобранными параметрами и копирует их в глобальные переменные. Используйте URI, сформированный приложением. |
@@ -63,6 +65,33 @@ $slug = UUtils::TranslitText('Новая запись');
 | `getPageContentByUrl($url): string` | Выполняет GET через Bitrix HttpClient и приводит результат к строке, включая пустую строку при `false`. |
 | `getHttpHeadersByUrl($url): array` | Выполняет HEAD без перенаправлений и проверки TLS, возвращает заголовки и ключ `status`. Если `head()` вернул `false`, выбрасывает `RuntimeException`. Оба HTTP-метода рассчитаны на доверенные адреса. |
 | `getInlineBase64Image(string $img_file): ?string` | Читает файл и собирает data URI с определённым MIME-типом. Для отсутствующего файла возвращает `null`. |
+
+### Постраничный вывод HTML
+
+Разместите `<!-- #BREAK# -->` между самостоятельными фрагментами HTML во включаемой области. Метод буферизует весь вывод функции, ограничивает номер диапазоном от первой до последней страницы и добавляет в переданный объект `Uri` числовой `PAGEN_1` для страниц со второй. На первой странице параметр удаляется. При включённом режиме показа включаемых областей функция выводит весь HTML, чтобы его можно было редактировать в Bitrix.
+
+```php
+use Bitrix\Main\Web\Uri;
+use Hipot\Services\BitrixEngine;
+use Hipot\Utils\UUtils;
+
+$basePath = '/changelog/';
+UUtils::redirectFirstPaginationPage($basePath); // До отправки заголовков.
+
+$request = BitrixEngine::getInstance()->request;
+$pageNumber = (int)filter_var($request->getQuery('PAGEN_1'), FILTER_VALIDATE_INT);
+$canonical = new Uri('https://example.org' . $basePath);
+$application = BitrixEngine::getAppD0();
+
+UUtils::showPaginatedContent(
+	static fn () => $application->IncludeFile('/include_areas/changelog/index_inc.php'),
+	$pageNumber,
+	$canonical,
+	template: 'changelog',
+);
+
+$application->SetPageProperty('canonical', $canonical->getUri());
+```
 
 ## Обработка страницы и диагностика
 
