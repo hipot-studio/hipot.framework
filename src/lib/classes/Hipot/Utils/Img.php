@@ -24,7 +24,7 @@ use function Opis\Closure\serialize as serializeClosure;
  * @see https://www.hipot-studio.com/Codex/cimg-constantly-integrable-modifier-of-graphics/
  *
  * @author		(c) hipot studio
- * @version		5.6.0, 2026
+ * @version		5.7.0, 2026
  *
  * @method static void setTag(string $tag) Установка тега, ставить тег перед каждой трансформацией. Для структурирования
  *     /upload/himg_cache/<$tagName>/aaa/aaaaaaaaaaaaaaaaaaa/... При этом можно удобно удалять кеш через удаление папки /upload/himg_cache/<$tagName>
@@ -540,8 +540,93 @@ final class Img
 
 	// region useful methods:
 
+	private static function withSvgDimensions(array $file): array
+	{
+		if (!empty($file['WIDTH']) && !empty($file['HEIGHT'])) {
+			return $file;
+		}
+
+		$src = $file['SRC'] ?? '';
+		$relativePath = parse_url($src, PHP_URL_PATH);
+		if (
+			!class_exists(\XMLReader::class)
+			|| !is_string($relativePath)
+			|| !str_starts_with($src, '/')
+			|| str_starts_with($src, '//')
+		) {
+			return $file;
+		}
+		$root = realpath(Loader::getDocumentRoot());
+		if ($root === false) {
+			return $file;
+		}
+		$path = realpath($root . $relativePath);
+		if ($path === false || !str_starts_with($path, $root . DIRECTORY_SEPARATOR) || !is_file($path)) {
+			return $file;
+		}
+
+		$xml = @file_get_contents($path, false, null, 0, 65536);
+		if ($xml === false || $xml === '') {
+			return $file;
+		}
+		$reader = new \XMLReader();
+		if (!$reader->XML($xml, null, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING)) {
+			return $file;
+		}
+		while ($reader->read() && $reader->nodeType !== \XMLReader::ELEMENT) {
+			// Заголовок XML и комментарии могут предшествовать корневому элементу.
+		}
+		if ($reader->nodeType !== \XMLReader::ELEMENT || $reader->localName !== 'svg') {
+			return $file;
+		}
+
+		$viewBox = preg_split('/[\s,]+/', trim($reader->getAttribute('viewBox') ?? ''));
+		foreach (['WIDTH' => 2, 'HEIGHT' => 3] as $field => $index) {
+			if (!empty($file[$field])) {
+				continue;
+			}
+			$attribute = trim($reader->getAttribute(strtolower($field)) ?? '');
+			$size = preg_match('/^([0-9]*\.?[0-9]+)(?:px)?$/D', $attribute, $matches)
+				? (float)$matches[1]
+				: (count($viewBox) === 4 && is_numeric($viewBox[$index]) ? (float)$viewBox[$index] : 0);
+			if ($size > 0 && $size < PHP_INT_MAX) {
+				$file[$field] = (int)ceil($size);
+			}
+		}
+		return $file;
+	}
+
+	private static function isSvg(string $src, array $file = []): bool
+	{
+		$mime = strtolower(trim(explode(';', (string)($file['CONTENT_TYPE'] ?? ''), 2)[0]));
+		$path = parse_url($src, PHP_URL_PATH);
+		return $mime === 'image/svg+xml'
+			|| str_ends_with(strtolower((string)($file['FILE_NAME'] ?? '')), '.svg')
+			|| (is_string($path) && str_ends_with(strtolower($path), '.svg'));
+	}
+
+	private static function svgResizeResult(string $src, array $file, bool $retAr): string|array
+	{
+		if (!$retAr) {
+			return $src;
+		}
+
+		$file['SRC'] = $src;
+		$file = self::withSvgDimensions($file);
+		$width = (int)($file['WIDTH'] ?? 0);
+		$height = (int)($file['HEIGHT'] ?? 0);
+		return [
+			'SRC'    => $src,
+			'WIDTH'  => $width,
+			'HEIGHT' => $height,
+			'src'    => $src,
+			'width'  => $width,
+			'height' => $height,
+		];
+	}
+
 	/**
-	 * Сделать ресайз изображения $f
+	 * Сделать ресайз изображения $f. Для SVG возвращает оригинал и, при запросе массива, доступные размеры.
 	 *
 	 * @param string|int|array      $f Картинка (abs|bxId|rel) при массиве нужно чтобы был ключ SRC (тип загрузки rel)
 	 * @param ?int                  $w = null Ширина
@@ -556,7 +641,25 @@ final class Img
 	 */
 	public function doResize($f, ?int $w = null, ?int $h = null, string $m = self::M_CROP, bool $retAr = false, ?callable $callbackMi = null): string|array
 	{
+		$file = is_array($f) ? $f : [];
+		$inputSrc = $file['SRC'] ?? $f;
+		if (is_string($inputSrc) && self::isSvg($inputSrc, $file)) {
+			$documentRoot = Loader::getDocumentRoot();
+			$root = rtrim(str_replace('\\', '/', realpath($documentRoot) ?: $documentRoot), '/');
+			if ($root !== '' && str_starts_with(str_replace('\\', '/', $inputSrc), $root . '/')) {
+				$inputSrc = str_replace('\\', '/', substr($inputSrc, strlen($root)));
+			}
+			return self::svgResizeResult($inputSrc, $file, $retAr);
+		}
 		$this->load($f);
+		if (self::isSvg($this->r_src, $file)) {
+			$src = $this->path_type === self::FILEPATH_URI_PATH ? $inputSrc : $this->r_src;
+			$result = self::svgResizeResult($src, $file, $retAr);
+			if (is_array($result) && is_numeric($f) && $this->path_type === self::FILEPATH_BITRIX_ID) {
+				return ['ID' => $f] + $result;
+			}
+			return $result;
+		}
 
 		$this->method	= $m;
 		$this->postfix	= md5(serialize($this->getConfigPathPostfix(func_get_args())));
