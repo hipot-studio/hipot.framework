@@ -43,7 +43,15 @@ $items = IblockUtils::selectElementsByFilterArray(
 
 `selectElementProperties($ID, $IBLOCK_ID = 0, $onlyValue = false, $exFilter = [], $obChainBuilder = null, $selectChainsDepth = IblockElemLinkedChains::DEFAULT_SELECT_LEVEL, $initializeChainBuilder = true)` читает по умолчанию непустые свойства в порядке сортировки. Если инфоблок не передан, определяет его по элементу. Для неположительного ID элемента или невозможности определить инфоблок возвращает `false`. Ключи результата — коды свойств, а при отсутствии кода используются ID. Для множественного свойства возвращается список. При `$onlyValue = true` возвращаются только значения. В полном режиме файловые свойства содержат `FILE_PARAMS`, а свойства привязки могут содержать `CHAIN`, если передать построитель цепочек.
 
-Флаг `SelectAllProps: true` у `selectElementsByFilterArray()` добавляет отдельную загрузку свойств на каждую строку. `OnlyPropsValue` по умолчанию равен `true`. При `bSelectChains: true` метод загружает полные данные свойств и строит цепочки до глубины `selectChainsDepth`.
+При `SelectAllProps: true` метод `selectElementsByFilterArray()` загружает свойства через `Iblock::withElementProperties()`. По умолчанию `OnlyPropsValue = true` возвращает только значения. Для свойств типа «Список» это ID вариантов. В полном режиме подпись варианта доступна в `VALUE_ENUM`. При `bSelectChains: true` метод загружает полные данные свойств и строит цепочки до глубины `selectChainsDepth`.
+
+`withElementProperties(iterable $items, bool $onlyValue = false, ?IblockElemLinkedChains $builder = null, int $depth = 3)` возвращает генератор строк с ключом `PROPERTIES`. На вход подаются строки с `ID` и `IBLOCK_ID`. Порядок и повторяющиеся строки сохраняются. Загрузчик обрабатывает до 100 строк за раз и группирует уникальные ID по инфоблокам. Для одного уникального ID используется `selectElementProperties()`.
+
+Для нескольких ID загрузчик читает полное описание свойств через `CIBlockProperty::GetList` и запрашивает исходные значения через `CIBlockElement::GetPropertyValuesArray`. Активные и неактивные свойства читаются раздельно, если присутствуют обе группы. Количество SQL-запросов зависит от типов свойств и версии хранения. В частности, ядро может дополнительно читать варианты списков.
+
+При включённых цепочках построитель собирает привязки всех строк пакета и [загружает связанные элементы по уровням](ABSTRACT_IBLOCK_ELEMENT_LAYER.MD#42-пакетная-загрузка-цепочек). Общие узлы читаются повторно из локального кеша построителя. Глубина и возврат к корню проверяются отдельно для каждой цепочки.
+
+Все пакеты одного генератора `withElementProperties()` и уровни его цепочек используют общий кеш описаний свойств по инфоблокам и вариантов стандартных списков. Уже прочитанные описания и варианты сохраняются до конца обхода, в том числе при приостановке генератора. После изменения свойств начните новую выборку с новым построителем, чтобы исключить также повторное использование старых узлов. Самостоятельные вызовы `attachChains()` и `getChains_r()` создают отдельный контекст загрузки. Одиночные группы по-прежнему используют `GetProperty()`, а преобразование пользовательских типов выполняет ядро.
 
 - `selectPropertyEnumArray(string|int $propCode, array $arFilterEx = [], array $aSort = ['DEF' => 'DESC', 'SORT' => 'ASC'], bool $indexed = true): array` читает варианты списка по ID свойства для числового аргумента или по коду. Дополнительный фильтр может задавать `IBLOCK_ID`. По умолчанию ключи результата — ID вариантов. При `$indexed = false` возвращается обычный список.
 - `getEnumIdByXmlId(int $iblockId, ?string $xmlId, string $propertyCode): ?int` возвращает ID варианта. `getEnumValueByXmlId(int $iblockId, ?string $xmlId, string $propertyCode): ?string` возвращает его текст. `getEnumXmlIdById(int $iblockId, ?int $id, string $propertyCode): ?string` возвращает `XML_ID` по ID варианта. В этих трёх методах `null` вместо искомого ID или `XML_ID` выбирает вариант с `DEF = Y`. Если нужного варианта нет, результат — `null`. При совпадении `XML_ID` или нескольких значениях по умолчанию используется порядок `DEF DESC, SORT ASC, ID ASC`.
@@ -71,8 +79,31 @@ $items = IblockUtils::selectElementsByFilterArray(
 
 ## Пакетное обновление и тегированный кеш
 
-- `startMultipleElemsUpdate(int $iblockId): void` включает отложенную индексацию свойств, при доступном модуле `catalog` включает отложенный расчёт SKU и отключает сброс тегированного кеша для указанного инфоблока.
-- `endMultipleElemsUpdate(int $iblockId): void` снова включает сброс тегов для этого инфоблока, очищает его тег, запускает расчёт SKU при доступном каталоге и выполняет отложенную индексацию. Обрамляйте пакет одной парой вызовов для одного ID. Это управление индексами и кешем, а изменения данных сохраняются при каждом вызове записи.
+Для синхронных операций используйте `Iblock::withMultipleElemsUpdate(int $iblockId, callable $callback): mixed`.
+Метод вызывает обработчик без аргументов и возвращает его результат.
+
+```php
+use Hipot\BitrixUtils\Iblock;
+
+$count = Iblock::withMultipleElemsUpdate($iblockId, static function () use ($updates) {
+    foreach ($updates as $id => $fields) {
+        if (!(new CIBlockElement())->Update($id, $fields)) {
+            throw new RuntimeException("Не удалось обновить элемент $id");
+        }
+    }
+    return count($updates);
+});
+```
+
+Записи сохраняются сразу. Обёртка управляет состоянием ядра и не откатывает изменения.
+Выполните работу внутри обработчика, включая обход генераторов. Возврат генератора
+закрывает область до начала его обхода.
+
+- `startMultipleElemsUpdate(int $iblockId): void` и `endMultipleElemsUpdate(int $iblockId): void` сохранены. Закрывайте каждую ручную область с тем же ID в `finally`.
+- При входе во внешнюю область откладываются индексация и, при наличии каталога, расчёт SKU. При последнем выходе очищаются теги затронутых инфоблоков, выполняются расчёт SKU и индексация. Если эти режимы уже включил внешний код, завершить соответствующую очередь должен он.
+- Регистрация тегов через `CIBlock::registerWithTagCache()` приостановлена до закрытия последней области конкретного инфоблока. Не совмещайте обёртку с ручным `CIBlock::disableTagCache()` для того же ID. Ядро не предоставляет публичного счётчика вложенности для этой операции.
+- При исключении оставшиеся действия завершения всё равно выполняются. Приоритет имеет исключение обработчика, затем первая ошибка завершения.
+
 - `disableIblockCacheClear(): bool` и `enableIblockCacheClear(): bool` управляют общим состоянием сброса тегов `CIBlock`, без привязки к ID. Обе обёртки возвращают `true` после переключения. `enableIblockCacheClear()` включает возможность сброса, а сам кеш нужно очищать соответствующим вызовом.
 
 ## SEO, панель редактирования и цена
@@ -80,4 +111,4 @@ $items = IblockUtils::selectElementsByFilterArray(
 - `returnSeoValues(int $IBLOCK_ID, int $ID): array` и `returnSectionSeoValues(int $IBLOCK_ID, int $ID): array` возвращают вычисленные наследуемые SEO-поля элемента и раздела.
 - `setSeoValues(int $IBLOCK_ID, int $ID, array $arTemplates = []): void` и `setSectionSeoValues(int $IBLOCK_ID, int $ID, array $arTemplates = []): void` сохраняют шаблоны наследуемых полей. Для метатегов используются ключи `ELEMENT_META_TITLE`, `ELEMENT_META_DESCRIPTION`, `ELEMENT_META_KEYWORDS` и соответствующие ключи с префиксом `SECTION_`.
 - `setElementPanelButtons(array &$element): void` добавляет `EDIT_LINK` и `DELETE_LINK` в массив элемента с полями `ID`, `IBLOCK_ID`, `IBLOCK_SECTION_ID`. `setSectionPanelButtons(array &$section): void` добавляет такие же поля в массив раздела с `ID` и `IBLOCK_ID`. `addComponentPanelButtons(\CBitrixComponent $component, array $arResult): void` добавляет действия через `UUtils::setComponentEdit()` с отключёнными кнопками раздела.
-- `getElementMinPrice(array &$element, array $priceCodes = ['BASE'], bool $bVATInclude = true): array` рассчитывает цены через `CIBlockPriceTools` в валюте из опции `sale/default_currency` (по умолчанию `RUB`). При необходимости перечитывает и заменяет переданный массив элемента, записывает `PRICES` и при наличии цен — `MIN_PRICE`. Возвращает минимальную цену либо `[]`. Неположительный ID или пустой список кодов цен вызывает `InvalidArgumentException`. Метаданные типов цен кешируются отдельно для каждого сочетания ID инфоблока и списка кодов.
+- `getElementMinPrice(array &$element, array $priceCodes = ['BASE'], bool $bVATInclude = true): array` рассчитывает цены через `CIBlockPriceTools` в валюте из опции `sale/default_currency` (по умолчанию `RUB`). При необходимости перечитывает и заменяет переданный массив элемента, записывает `PRICES` и при наличии цен — `MIN_PRICE`. Возвращает минимальную цену либо `[]`. Неположительный ID или пустой список кодов цен вызывает `InvalidArgumentException`. Метаданные типов цен кешируются отдельно для каждого сочетания ID инфоблока, списка кодов, групп пользователя и языка.

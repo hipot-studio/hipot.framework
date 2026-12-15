@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="490" viewBox="0 0 960 490" role="img" aria-labelledby="title desc">
+  <title id="title">Основные зависимости hipot.framework</title>
+  <desc id="desc">Компонент списка использует Iblock и BitrixEngine. Обработчик пролога обновляет контекст BitrixEngine. PhpCacher получает через него сервисы кеша. Iblock и BitrixEngine обращаются к ядру Bitrix.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M1 1 L9 5 L1 9" fill="none" stroke="#405b72" stroke-width="2"/>
+    </marker>
+    <style>
+      text { font-family: 'Segoe UI', Arial, sans-serif; text-anchor: middle; fill: #17324d; font-size: 17px }
+      .title { font-size: 19px; font-weight: 700 }
+      .label { font-weight: 600; font-size: 15px; fill: #435e76 }
+      .blue { fill: #eaf2ff; stroke: #507fce }
+      .green { fill: #e2f6f1; stroke: #218471 }
+      .amber { fill: #fff3d8; stroke: #b57918 }
+      .base { fill: #edf1f6; stroke: #657e96 }
+      .line { fill: none; stroke: #405b72; stroke-width: 2; marker-end: url(#arrow) }
+    </style>
+  </defs>
+  <rect width="960" height="490" rx="16" fill="#fafcff"/>
+  <rect x="24" y="24" width="288" height="108" rx="4" class="blue" stroke-width="1.7"/>
+  <rect x="281" y="35" width="19" height="22" rx="0" class="blue" stroke-width="1.7"/>
+  <rect x="276" y="39" width="10" height="5" rx="0" class="blue" stroke-width="1.7"/>
+  <rect x="276" y="48" width="10" height="5" rx="0" class="blue" stroke-width="1.7"/>
+  <text x="168" y="57" class="title">hipot:iblock.list</text>
+  <text x="168" y="87" class="">Выборка и навигация</text>
+  <text x="168" y="112" class="">Подготовка шаблона</text>
+  <rect x="336" y="24" width="288" height="108" rx="4" class="blue" stroke-width="1.7"/>
+  <rect x="593" y="35" width="19" height="22" rx="0" class="blue" stroke-width="1.7"/>
+  <rect x="588" y="39" width="10" height="5" rx="0" class="blue" stroke-width="1.7"/>
+  <rect x="588" y="48" width="10" height="5" rx="0" class="blue" stroke-width="1.7"/>
+  <text x="480" y="57" class="title">Обработчик пролога</text>
+  <text x="480" y="87" class="">Событие OnBeforeProlog</text>
+  <text x="480" y="112" class="">Обновление контекста</text>
+  <rect x="648" y="24" width="288" height="108" rx="4" class="blue" stroke-width="1.7"/>
+  <rect x="905" y="35" width="19" height="22" rx="0" class="blue" stroke-width="1.7"/>
+  <rect x="900" y="39" width="10" height="5" rx="0" class="blue" stroke-width="1.7"/>
+  <rect x="900" y="48" width="10" height="5" rx="0" class="blue" stroke-width="1.7"/>
+  <text x="792" y="57" class="title">PhpCacher</text>
+  <text x="792" y="87" class="">Кеширование результата</text>
+  <text x="792" y="112" class="">вызова функции</text>
+  <rect x="24" y="207" width="350" height="112" rx="4" class="green" stroke-width="1.7"/>
+  <rect x="343" y="218" width="19" height="22" rx="0" class="green" stroke-width="1.7"/>
+  <rect x="338" y="222" width="10" height="5" rx="0" class="green" stroke-width="1.7"/>
+  <rect x="338" y="231" width="10" height="5" rx="0" class="green" stroke-width="1.7"/>
+  <text x="199" y="240" class="title">Iblock</text>
+  <text x="199" y="270" class="">Элементы и свойства</text>
+  <text x="199" y="295" class="">Цепочки · IblockElemLinkedChains</text>
+  <rect x="454" y="207" width="482" height="112" rx="4" class="green" stroke-width="1.7"/>
+  <rect x="905" y="218" width="19" height="22" rx="0" class="green" stroke-width="1.7"/>
+  <rect x="900" y="222" width="10" height="5" rx="0" class="green" stroke-width="1.7"/>
+  <rect x="900" y="231" width="10" height="5" rx="0" class="green" stroke-width="1.7"/>
+  <text x="695" y="240" class="title">BitrixEngine</text>
+  <text x="695" y="270" class="">Контекст запроса и текущий пользователь</text>
+  <text x="695" y="295" class="">Соединения, кеш и другие сервисы</text>
+  <rect x="24" y="382" width="912" height="85" rx="4" class="base" stroke-width="1.7"/>
+  <rect x="905" y="393" width="19" height="22" rx="0" class="base" stroke-width="1.7"/>
+  <rect x="900" y="397" width="10" height="5" rx="0" class="base" stroke-width="1.7"/>
+  <rect x="900" y="406" width="10" height="5" rx="0" class="base" stroke-width="1.7"/>
+  <text x="480" y="415" class="title">Ядро Bitrix</text>
+  <text x="480" y="445" class="">API инфоблоков · ORM · приложение · сессия · кеш</text>
+  <path class="line" d="M150 132 V206" stroke-dasharray="7 5"/>
+  <text x="88" y="172" class="label">данные</text>
+  <path class="line" d="M260 132 V166 H412 V228 H453" stroke-dasharray="7 5"/>
+  <text x="332" y="156" class="label">пользователь</text>
+  <path class="line" d="M540 132 V206" stroke-dasharray="7 5"/>
+  <text x="607" y="176" class="label">refreshContext()</text>
+  <path class="line" d="M792 132 V206" stroke-dasharray="7 5"/>
+  <text x="853" y="176" class="label">кеш и теги</text>
+  <path class="line" d="M374 271 H453" stroke-dasharray="7 5"/>
+  <path class="line" d="M199 319 V381" stroke-dasharray="7 5"/>
+  <path class="line" d="M695 319 V381" stroke-dasharray="7 5"/>
+</svg>

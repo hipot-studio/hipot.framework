@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Hipot\BitrixUtils\Iblock\Element;
+use Hipot\Services\ReferenceDataCache;
 use Bitrix\Iblock\PropertyEnumerationTable;
 
 require_once dirname(__DIR__, 2) . '/Stubs/IblockEnumBitrix.php';
@@ -65,6 +66,22 @@ it('caches missing enums and reloads after an explicit reset', function (): void
 	IblockEnumTestHarness::clearPropertyEnumCache();
 	expect(IblockEnumTestHarness::getEnumIdByXmlId(8, 'NEW', 'STATUS'))->toBe(99)
 		->and(PropertyEnumerationTable::$queryCount)->toBe(2);
+});
+
+it('isolates reference maps by iblock and job', function () {
+	$read = static fn(int $id) => IblockEnumTestHarness::getEnumIdByXmlId($id, 'ACTIVE', 'STATUS');
+	$read(7);
+	$read(8);
+	ReferenceDataCache::clearProperty(7, 'OTHER');
+	ReferenceDataCache::clearUserContext();
+	$read(7);
+	expect(PropertyEnumerationTable::$queryCount)->toBe(2);
+	ReferenceDataCache::clearIblock(8);
+	$read(7);
+	$read(8);
+	expect(PropertyEnumerationTable::$queryCount)->toBe(3);
+	ReferenceDataCache::clear();
+	expect($read(7))->toBe(11)->and(PropertyEnumerationTable::$queryCount)->toBe(4);
 });
 
 it('resolves an enum XML_ID by ID', function (): void {

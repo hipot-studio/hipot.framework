@@ -55,7 +55,7 @@ trait UserFieldUtils
 	public static function normalizeUfFieldValue(string $entityId, string $fieldName, $value)
 	{
 		// select structure of uf-props
-		static $entityIdPropList = [];
+		$entityIdPropList =& \Hipot\Services\ReferenceDataCache::userFields();
 		if (!isset($entityIdPropList[$entityId])) {
 			$list = self::getUserFieldList([
 				'=ENTITY_ID' => $entityId,

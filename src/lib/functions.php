@@ -106,11 +106,8 @@ if (! function_exists('__hiCs')) {
 	 */
 	function __hiCs(string $paramCode, string $defaultValue = '')
 	{
-		static $params;
 		try {
-			if (! isset($params)) {
-				$params = HiBlockApps::getCustomSettingsList();
-			}
+			$params = HiBlockApps::getDefaultSettings();
 			if (empty($params[$paramCode]) && trim($defaultValue) != '') {
 				return $defaultValue;
 			}

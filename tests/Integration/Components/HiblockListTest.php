@@ -153,37 +153,57 @@ it('selects filters sorts and modifies highload-block rows by id', function () u
 		->and($rendered)->not->toContain('C hidden ', 'missing-title');
 });
 
-it('keeps pagination metadata and row order in id-first mode', function () use (
+it('paginates highload rows in SQL and preserves Bitrix navigation', function (
+	string $idFirst,
+	int $page,
+	int $size,
+	bool $allowAll,
+	bool $showAll,
+	array $expectedIndexes,
+	int $expectedPage,
+	int $expectedSize,
+	array $filter = [],
+	int $total = 3,
+	array $group = [],
+) use (
 	&$fixtureHiBlockId,
 	&$fixtureRowIds,
+	&$fixtureDataClass,
 ): void {
 	/** @var CMain $APPLICATION */
 	global $APPLICATION;
 
+	$request = $_REQUEST;
+	$navNum = $GLOBALS['NavNum'] ?? null;
+	$GLOBALS['NavNum'] = 0;
+	$_REQUEST['PAGEN_1'] = $page;
+	$_REQUEST['SHOWALL_1'] = (int)$showAll;
+	$connection = \Bitrix\Main\Application::getConnection();
+	$tracker = $connection->startTracker(true);
 	ob_start();
 	try {
 		$result = $APPLICATION->IncludeComponent(
 			'hipot:hiblock.list',
 			'.default',
 			[
-				'HLBLOCK_ID' => $fixtureHiBlockId,
-				'ORDER' => ['ID' => 'ASC'],
-				'SELECT' => ['UF_TITLE'],
-				'FILTER' => [],
-				'GROUP_BY' => [],
-				'ID_FIRST_QUERY' => 'Y',
-				'NTOPCOUNT' => 0,
-				'PAGESIZE' => 2,
-				'NAV_TEMPLATE' => '',
-				'NAV_SHOW_ALWAYS' => 'N',
-				'NAV_SHOW_ALL' => 'N',
-				'NAV_TITLE' => '',
-				'SET_404' => 'N',
+				'HLBLOCK_ID'              => $fixtureHiBlockId,
+				'ORDER'                   => ['ID' => 'ASC'],
+				'SELECT'                  => ['UF_TITLE'],
+				'FILTER'                  => $filter,
+				'GROUP_BY'                => $group,
+				'ID_FIRST_QUERY'          => $idFirst,
+				'NTOPCOUNT'               => 0,
+				'PAGESIZE'                => $size,
+				'NAV_TEMPLATE'            => '',
+				'NAV_SHOW_ALWAYS'         => 'N',
+				'NAV_SHOW_ALL'            => $allowAll ? 'Y' : 'N',
+				'NAV_TITLE'               => '',
+				'SET_404'                 => 'N',
 				'ALWAYS_INCLUDE_TEMPLATE' => 'Y',
-				'SET_CACHE_KEYS' => ['ITEMS', 'NAV_RESULT'],
-				'CACHE_TYPE' => 'N',
-				'CACHE_TIME' => 0,
-				'CACHE_TIME_ORM' => 0,
+				'SET_CACHE_KEYS'          => ['ITEMS', 'NAV_RESULT', 'NAV_STRING', 'NAV_CACHED_DATA'],
+				'CACHE_TYPE'              => 'N',
+				'CACHE_TIME'              => 0,
+				'CACHE_TIME_ORM'          => 0,
 			],
 			false,
 			['HIDE_ICONS' => 'Y'],
@@ -191,15 +211,47 @@ it('keeps pagination metadata and row order in id-first mode', function () use (
 		);
 	} finally {
 		ob_end_clean();
+		$connection->stopTracker();
+		$_REQUEST = $request;
+		$GLOBALS['NavNum'] = $navNum;
 	}
 
-	expect($result['ITEMS'])->toHaveCount(2)
+	$queries = [];
+	foreach ($tracker->getQueries() as $query) {
+		$sql = $query->getSql();
+		if (str_contains($sql, $fixtureDataClass::getTableName()) && preg_match('/ORDER BY/i', $sql)) {
+			$queries[] = $sql;
+		}
+	}
+	expect($queries)->not->toBeEmpty();
+	if ($allowAll && $showAll) {
+		expect($queries[0])->not->toMatch('/\bLIMIT\b/i');
+	} else {
+		$offset = ($page - 1) * $expectedSize;
+		$pattern = $offset > 0
+			? "/\\bLIMIT\\s+(?:$offset\\s*,\\s*$expectedSize|$expectedSize\\s+OFFSET\\s+$offset)\\b/i"
+			: "/\\bLIMIT\\s+(?:0\\s*,\\s*)?$expectedSize\\b/i";
+		expect($queries[0])->toMatch($pattern);
+	}
+
+	expect($result)->toHaveKeys(['NAV_STRING', 'NAV_CACHED_DATA'])
 		->and(array_map(static fn(array $row): int => (int)$row['ID'], $result['ITEMS']))
-		->toBe(array_slice($fixtureRowIds, 0, 2))
+		->toBe(array_map(static fn(int $index): int => $fixtureRowIds[$index], $expectedIndexes))
 		->and($result['NAV_RESULT'])->toBeInstanceOf(CDBResult::class)
-		->and((int)$result['NAV_RESULT']->NavRecordCount)->toBe(3)
-		->and((int)$result['NAV_RESULT']->NavPageCount)->toBe(2);
-});
+		->and((int)$result['NAV_RESULT']->NavRecordCount)->toBe($total)
+		->and((int)$result['NAV_RESULT']->NavPageSize)->toBe($expectedSize)
+		->and((int)$result['NAV_RESULT']->NavPageNomer)->toBe($expectedPage)
+		->and((int)$result['NAV_RESULT']->NavPageCount)->toBe((int)ceil($total / $expectedSize));
+})->with([
+	'first page'       => ['Y', 1, 2, false, false, [0, 1], 1, 2],
+	'last page'        => ['N', 2, 2, false, false, [2], 2, 2],
+	'id-first offset'  => ['Y', 2, 2, false, true, [2], 2, 2],
+	'out of range'     => ['N', 4, 2, false, false, [0, 1], 1, 2],
+	'show all'         => ['Y', 2, 2, true, true, [0, 1, 2], 1, 3],
+	'default size'     => ['N', 1, 0, false, false, [0, 1, 2], 1, 10],
+	'filtered groups'  => ['N', 2, 1, false, false, [1], 2, 1, ['=UF_STATUS' => 'visible'], 2, ['ID', 'UF_TITLE']],
+	'empty filter'     => ['Y', 1, 2, false, false, [], 1, 2, ['=UF_STATUS' => 'missing'], 0],
+]);
 
 it('returns the same selected rows in single-query and id-first modes', function () use (
 	&$fixtureHiBlockId,

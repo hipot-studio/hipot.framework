@@ -87,7 +87,7 @@ class HiBlock
 	 * @throws \Bitrix\Main\SystemException
 	 * @see \Bitrix\Highloadblock\HighloadBlockTable::resolveHighloadblock()
 	 */
-	public static function getHightloadBlockTable(int $hlblockId, string $hiBlockName, bool $returnEntityClass = false): array|string|false|null
+	public static function getHightloadBlockTable(int $hlblockId, string $hiBlockName, bool $returnEntityClass = false)
 	{
 		$hlblock = null;
 
@@ -116,7 +116,7 @@ class HiBlock
 	 * @return class-string<\Bitrix\Main\ORM\Data\DataManager>|false
 	 * @throws \Bitrix\Main\SystemException
 	 */
-	public static function getDataManagerByHiId($hlblockId): string|false
+	public static function getDataManagerByHiId($hlblockId)
 	{
 		if ((int)$hlblockId <= 0) {
 			return false;
@@ -133,7 +133,7 @@ class HiBlock
 	 * @throws \Bitrix\Main\ArgumentException
 	 * @throws \Bitrix\Main\SystemException
 	 */
-	public static function getDataManagerByHiCode(string $hiBlockName): string|false
+	public static function getDataManagerByHiCode(string $hiBlockName)
 	{
 		if (trim($hiBlockName) == '') {
 			return false;

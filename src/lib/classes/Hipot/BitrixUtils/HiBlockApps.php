@@ -12,6 +12,8 @@ use Bitrix\Main\Entity\Event;
 use Bitrix\Main\Composite\Data\MemcachedStorage;
 use Bitrix\Main\Composite\Page as CompositePage;
 use Bitrix\Main\EventResult;
+use Bitrix\Main\SiteTable;
+use Hipot\Services\BitrixEngine;
 use Hipot\Types\Enums\UserFieldTypes;
 use RuntimeException;
 use Bitrix\Highloadblock\HighloadBlockLangTable;
@@ -30,6 +32,11 @@ final class HiBlockApps extends HiBlock
 	public const string CS_TABLE_NAME = 'hi_custom_settings';
 
 	public const string SUPPORT_POSTER_HIBLOCK_NAME = 'SupportPoster';
+
+	private static array|false|null $defaultSettings = null;
+
+	/** @var array<string, \Closure(): iterable<CompositePage>> */
+	private static array $compositePages = [];
 
 	/**
 	 * Создать HL-блок и его пользовательские поля.
@@ -148,16 +155,25 @@ final class HiBlockApps extends HiBlock
 	 *
 	 * @param string $hiBlockName = 'CustomSettings'
 	 * @param int $cacheTtl = self::CACHE_TTL
-	 * @return array<string, mixed>|false Значения по коду настройки или false при ошибке кеширования.
+	 * @return array<string, mixed>|false Значения по коду или false при пустом имени, отсутствии блока или ошибке кеширования.
 	 * @uses \Hipot\BitrixUtils\PhpCacher
 	 */
 	public static function getCustomSettingsList(string $hiBlockName = self::CS_HIBLOCK_NAME, int $cacheTtl = self::CACHE_TTL): bool|array
 	{
 		$hiBlockName = trim($hiBlockName);
-		return PhpCacher::cache(self::CS_CACHE_TAG, $cacheTtl, static function () use ($hiBlockName) {
-			$arParams = [];
+		if ($hiBlockName === '') {
+			return false;
+		}
 
-			$dm  = self::getDataManagerByHiCode($hiBlockName);
+		self::registerSettingsDependency($hiBlockName);
+		return PhpCacher::cache(self::CS_CACHE_TAG, $cacheTtl, static function () use ($hiBlockName): ?array {
+			$dm = self::getDataManager($hiBlockName);
+			if ($dm === null) {
+				// PhpCacher отменяет запись только для null, а false сохраняет.
+				return null;
+			}
+
+			$arParams = [];
 			$settingsQueryResult = $dm::getList([
 				'select' => ['UF_CODE', 'UF_VALUE'],
 				'order'  => ['UF_CODE' => 'ASC']
@@ -168,6 +184,41 @@ final class HiBlockApps extends HiBlock
 			}
 			return $arParams;
 		}, params: ['hiBlockName' => $hiBlockName]);
+	}
+
+	/** Локальная карта для __hiCs(). */
+	public static function getDefaultSettings(): array|false
+	{
+		if (self::$defaultSettings === null) {
+			self::$defaultSettings = self::getCustomSettingsList();
+		} else {
+			self::registerSettingsDependency(self::CS_HIBLOCK_NAME);
+		}
+		return self::$defaultSettings;
+	}
+
+	public static function registerSettingsDependency(string $name): void
+	{
+		if (defined('BX_COMP_MANAGED_CACHE')) {
+			BitrixEngine::getInstance()->taggedCache->registerTag(self::CS_CACHE_TAG . ':' . trim($name));
+		}
+	}
+
+	/** Отдельный каталог компонента для каждого ID или символьного имени. */
+	public static function listCacheDirectory(int|string $identifier): string
+	{
+		return '/hipot/hiblock.list/' . (is_int($identifier) ? 'id_' . $identifier : 'name_' . md5(strtolower(trim($identifier))));
+	}
+
+	/** @param (\Closure(): iterable<CompositePage>)|null $resolver */
+	public static function setSettingsCompositePages(string $name, ?\Closure $resolver): void
+	{
+		$name = trim($name);
+		if ($resolver === null) {
+			unset(self::$compositePages[$name]);
+		} else {
+			self::$compositePages[$name] = $resolver;
+		}
 	}
 
 	/**
@@ -183,18 +234,35 @@ final class HiBlockApps extends HiBlock
 			}
 		}
 
-		PhpCacher::clearDirByTag(self::CS_CACHE_TAG);
+		$entity = $event->getEntity();
+		$name = $entity->getName();
+		if ($name === self::CS_HIBLOCK_NAME) {
+			self::$defaultSettings = null;
+		}
+		PhpCacher::clearEntry(self::CS_CACHE_TAG, ['hiBlockName' => $name]);
 
-		// clear composite (if it's in the memcache)
-		if (is_a(CompositePage::getInstance()?->getStorage(), MemcachedStorage::class)) {
-			CompositePage::getInstance()?->deleteAll();
+		if (defined('BX_COMP_MANAGED_CACHE')) {
+			PhpCacher::clearByManagedTags(self::CS_CACHE_TAG . ':' . $name);
+		} else {
+			$dataClass = $entity->getDataClass();
+			$block = $dataClass::getHighloadBlock();
+			$cache = BitrixEngine::getInstance()->cache;
+			$sites = SiteTable::query()->setSelect(['LID'])->exec();
+			while ($site = $sites->fetch()) {
+				$cache->cleanDir('/' . $site['LID'] . self::listCacheDirectory($name));
+				$cache->cleanDir('/' . $site['LID'] . self::listCacheDirectory((int)$block['ID']));
+			}
 		}
 
-		// clear component cache
-		\CBitrixComponent::clearComponentCache("hipot:hiblock.list");
-
-		// clear entity cache
-		self::clearEntityOrmCacheHandler($event);
+		// HL DataManager уже очистил ORM-кеш до отправки OnAfter*.
+		if (isset(self::$compositePages[$name])) {
+			foreach (self::$compositePages[$name]() as $page) {
+				$page->delete();
+			}
+		} elseif (CompositePage::getInstance()->getStorage() instanceof MemcachedStorage) {
+			// Старые проекты могут выводить глобальные настройки на любой странице.
+			CompositePage::getInstance()->deleteAll();
+		}
 	}
 
 	/**

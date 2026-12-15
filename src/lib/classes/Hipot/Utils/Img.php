@@ -170,8 +170,6 @@ final class Img
 		$this->defaultJpgQuality = (int)Option::get('main', 'image_resize_quality', '95');
 
 		$this->setResizeParams($config);
-
-		$this->request = BitrixEngine::getInstance()->request;
 	}
 
 	/**
@@ -225,7 +223,10 @@ final class Img
 			$img = $img["SRC"];
 		}
 		// если передан урл сервера на себя
-		$img = str_replace('http' . ($this->request->isHttps() ? 's://' : '://') . $this->request->getServer()->getServerName(), '', $img);
+		$request = $this->request ?? BitrixEngine::getInstance()->request;
+		if ($request !== null) {
+			$img = str_replace('http' . ($request->isHttps() ? 's://' : '://') . $request->getServer()->getServerName(), '', $img);
+		}
 		$isUri = filter_var($img, FILTER_VALIDATE_URL, FILTER_FLAG_PATH_REQUIRED) !== false;
 
 		if (is_string($img) && !$isUri) {
@@ -420,23 +421,66 @@ final class Img
 	 */
 	private function getConfigPathPostfix(array $resizeArgs = []): array
 	{
-		foreach ($resizeArgs as $arg => &$argVal) {
-			if (is_a($argVal, \Closure::class)) {
-				if (function_exists('Opis\\Closure\\serialize')) {
-					$argVal = serializeClosure($argVal);
-				} else {
-					$debug = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS)[1];
-					$argVal = 'Closure_' . $debug['file'] . ':' . $debug['line'];
-				}
+		foreach ($resizeArgs as $arg => $argVal) {
+			if ($argVal instanceof \Closure) {
+				$resizeArgs[$arg] = function_exists('Opis\\Closure\\serialize')
+					? serializeClosure($argVal)
+					: self::fallbackClosureKey($argVal);
 			}
 		}
-		unset($argVal);
 		return $resizeArgs + array_merge([
 				'tag'            => self::$tag,
 				'saveAlpha'      => self::$saveAlpha,
 				'decodeToFormat' => self::$decodeToFormat,
 				'jpgQuality'     => self::$jpgQuality
 			], (array)$this->config);
+	}
+
+	private static function fallbackClosureKey(\Closure $callback): string
+	{
+		$reflection = new \ReflectionFunction($callback);
+		$variables = $reflection->getClosureUsedVariables();
+		$file = $reflection->getFileName();
+		$start = $reflection->getStartLine();
+		$end = $reflection->getEndLine();
+		$source = '';
+		if ($reflection->isAnonymous() && $file && is_file($file)) {
+			$lines = @file($file);
+			if ($lines !== false) {
+				$source = implode('', array_slice($lines, $start - 1, $end - $start + 1));
+			}
+		}
+
+		// Reflection не различает несколько замыканий на одной строке.
+		// Не сериализуем произвольные объекты и ресурсы приложения.
+		if (
+			$reflection->getClosureThis() !== null
+			|| !self::hasStableCaptures($variables)
+			|| ($reflection->isAnonymous() && preg_match_all('/\b(?:fn|function)\b/i', $source) !== 1)
+		) {
+			static $keys;
+			$keys ??= new \WeakMap();
+			return $keys[$callback] ??= 'Closure_instance_' . bin2hex(random_bytes(16));
+		}
+
+		return 'Closure_' . hash('sha256', serialize([
+			$reflection->getName(), $reflection->getClosureScopeClass()?->name,
+			$reflection->getClosureCalledClass()?->name, $file, $start, $end, $source, $variables,
+		]));
+	}
+
+	private static function hasStableCaptures(array $values, int $depth = 0): bool
+	{
+		foreach ($values as $value) {
+			if (is_array($value)) {
+				if ($depth >= 32 || !self::hasStableCaptures($value, $depth + 1)) {
+					return false;
+				}
+			} elseif ($value !== null && !is_scalar($value)) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	public static function insertOverlay(self $mi, string $lastWm, string $lastWmPos): void
@@ -739,8 +783,8 @@ final class Img
 		if (! is_file($to)) {
 			throw new RuntimeException('wrong_image_wm ' . $to);
 		}
-		return $this->doResize($f, $w, $h, $m, $retAr, function (self $mi) use ($to, $pos) {
-			self::insertOverlay($this, $to, $pos);
+		return $this->doResize($f, $w, $h, $m, $retAr, static function (self $mi) use ($to, $pos) {
+			self::insertOverlay($mi, $to, $pos);
 		});
 	}
 

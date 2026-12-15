@@ -9,6 +9,7 @@
 
 namespace Hipot\Components;
 
+use Bitrix\Iblock\PropertyIndex\Facet;
 use Bitrix\Iblock\SectionTable;
 use Bitrix\Main\Loader;
 use Hipot\Services\BitrixEngine;
@@ -28,8 +29,7 @@ use Hipot\Utils\UUtils;
  * / ORDER - сортировка выбираемых секций
  * / FILTER - дополнительный фильтр; SECTION_ID выбирает все вложенные разделы указанного родителя
  * / ID_FIRST_QUERY Y|N сначала выбрать ID, затем загрузить полные данные найденных разделов
- * / SELECT_COUNT Y|N выбрать ли кол-во элементов в секции, выбираются два кол-ва ELEMENT_CNT - стандартное поле секций
- * 		и ELEMENT_CNT_FROM_ELEMS - это кол-во элементов с заданнымы параметрами при помощи SELECT_COUNT_ELEM_FILTER
+ * / SELECT_COUNT Y|N добавить ELEMENT_CNT_FROM_ELEMS с учётом SELECT_COUNT_ELEM_FILTER
  * / SELECT_COUNT_ELEM_FILTER - дополнительный фильтр для определения кол-ва элементов в секции через
  * 		CIBlockElement::GetList (см. параметр SELECT_COUNT)
  * / INCLUDE_SEO Y|N Вывести ли СЕО по секции (если это страница секции с SELECTED_SECTION_ID или SELECTED_SECTION_CODE)
@@ -59,6 +59,10 @@ use Hipot\Utils\UUtils;
  */
 final class IblockSection extends \CBitrixComponent
 {
+	use \Hipot\BitrixUtils\ComponentPaginationCache;
+
+	private const COUNT_BATCH_SIZE = 500;
+
 	public function onPrepareComponentParams($arParams)
 	{
 		\CPageOption::SetOptionString('main', 'nav_page_in_session', 'N');
@@ -67,8 +71,9 @@ final class IblockSection extends \CBitrixComponent
 			$arParams['CACHE_TIME'] = 3600;
 		}
 
-		$arParams['PAGEN_1']				= (int)$_REQUEST['PAGEN_1'];
-		$arParams['SHOWALL_1']				= (int)$_REQUEST['SHOWALL_1'];
+		$arParams['PAGEN_1'] = (int)($_REQUEST['PAGEN_1'] ?? 0);
+		$arParams['SHOWALL_1'] = (int)($_REQUEST['SHOWALL_1'] ?? 0);
+		$this->preparePaginationCache($arParams, (int)($arParams['PAGESIZE'] ?? 0) > 0);
 		$arParams['NAV_TEMPLATE']			= (trim($arParams['NAV_TEMPLATE']) != '') ? $arParams['NAV_TEMPLATE'] : '';
 		$arParams['NAV_SHOW_ALWAYS']		= (trim($arParams['NAV_SHOW_ALWAYS']) == 'Y') ? 'Y' : 'N';
 		$arParams['ID_FIRST_QUERY']       = (trim($arParams['ID_FIRST_QUERY'] ?? '') === 'Y') ? 'Y' : 'N';
@@ -112,7 +117,11 @@ final class IblockSection extends \CBitrixComponent
 				? $this->hydrateSectionsByIds($this->fetchSectionIds($rsSections))
 				: $rsSections;
 
-			foreach ($this->iterateSections($sections) as $section) {
+			$rows = $this->iterateSections($sections);
+			if ($this->arParams['SELECT_COUNT']) {
+				$rows = $this->withElementCounts($rows);
+			}
+			foreach ($rows as $section) {
 				$this->arResult['SECTIONS'][] = $this->prepareSection($section);
 			}
 
@@ -255,10 +264,6 @@ final class IblockSection extends \CBitrixComponent
 
 	private function prepareSection(array $section): array
 	{
-		if ($this->arParams['SELECT_COUNT']) {
-			$section['ELEMENT_CNT_FROM_ELEMS'] = $this->getSectionElementCount((int)$section['ID']);
-		}
-
 		if ($this->isCurrentSection($section)) {
 			$this->arResult['CUR_SECTION'] = $section;
 			$section['SELECTED'] = 'Y';
@@ -267,19 +272,136 @@ final class IblockSection extends \CBitrixComponent
 		return $section;
 	}
 
-	private function getSectionElementCount(int $sectionId): int
+	private function withElementCounts(iterable $sections): \Generator
 	{
 		$filter = array_merge(
 			[
-				'IBLOCK_ID' => $this->arParams['IBLOCK_ID'],
-				'ACTIVE' => 'Y',
+				'IBLOCK_ID'           => $this->arParams['IBLOCK_ID'],
+				'ACTIVE'              => 'Y',
 				'INCLUDE_SUBSECTIONS' => 'N',
 			],
 			$this->arParams['SELECT_COUNT_ELEM_FILTER'],
-			['SECTION_ID' => $sectionId],
 		);
+		unset($filter['SECTION_ID']);
+		$batch = [];
+		foreach ($sections as $section) {
+			$batch[] = $section;
+			if (count($batch) === self::COUNT_BATCH_SIZE) {
+				yield from $this->countBatch($batch, $filter);
+				$batch = [];
+			}
+		}
+		if ($batch) {
+			yield from $this->countBatch($batch, $filter);
+		}
+	}
 
-		return (int)\CIBlockElement::GetList(['SORT' => 'ASC'], $filter, [], false, ['ID']);
+	private function countBatch(array $sections, array $filter): \Generator
+	{
+		$ids = array_unique(array_map(static fn(array $row): int => (int)($row['ID'] ?? 0), $sections));
+		$counts = count($ids) > 1 && min($ids) > 0 && $this->canGroupCounts($filter)
+			? $this->groupCounts($ids, $filter)
+			: null;
+		if ($counts === null) {
+			$counts = [];
+			foreach ($ids as $id) {
+				$filter['SECTION_ID'] = $id;
+				$counts[$id] = (int)\CIBlockElement::GetList(['SORT' => 'ASC'], $filter, [], false, ['ID']);
+			}
+		}
+		foreach ($sections as $section) {
+			$section['ELEMENT_CNT_FROM_ELEMS'] = $counts[(int)($section['ID'] ?? 0)] ?? 0;
+			yield $section;
+		}
+	}
+
+	private function canGroupCounts(array $filter): bool
+	{
+		// GetList проверяет права до prepareSql. Условия раздела должны применяться к той же привязке.
+		if (
+			($filter['CHECK_PERMISSIONS'] ?? 'N') === 'Y'
+			|| strtoupper($filter['LOGIC'] ?? 'AND') !== 'AND'
+			|| isset($filter['FACET_OPTIONS'])
+			|| !is_numeric($filter['IBLOCK_ID'])
+			|| (int)$filter['IBLOCK_ID'] <= 0
+		) {
+			return false;
+		}
+		foreach (array_keys($filter) as $key) {
+			if (preg_match('/^[^a-z]*(SECTION_ID|SECTION_CODE|SECTION_ACTIVE|SECTION_GLOBAL_ACTIVE|SUBSECTION)$/i', (string)$key)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	private function groupCounts(array $ids, array $filter): ?array
+	{
+		$bindings = $this->sectionBindingsSql($ids, $filter);
+		if ($bindings === null) {
+			return null;
+		}
+		// Сохраняем обработку свойств, цен, дат и COUNT(DISTINCT ...) из ядра.
+		$elements = new \CIBlockElement();
+		$elements->prepareSql(['ID'], $filter, [], ['SORT' => 'ASC']);
+
+		$result = BitrixEngine::getInstance()->getConnection()->query("
+			SELECT bindings.SECTION_ID, {$elements->sSelect}
+			FROM {$elements->sFrom}
+			INNER JOIN ({$bindings}) bindings ON bindings.IBLOCK_ELEMENT_ID = BE.ID
+			WHERE 1=1 {$elements->sWhere}
+			GROUP BY bindings.SECTION_ID
+		");
+
+		$counts = [];
+		while ($row = $result->fetch()) {
+			$counts[(int)$row['SECTION_ID']] = (int)$row['CNT'];
+		}
+		return $counts;
+	}
+
+	private function sectionBindingsSql(array $ids, array $filter): ?string
+	{
+		$idList = implode(',', array_map('intval', $ids));
+		$includeChildren = $filter['INCLUDE_SUBSECTIONS'] === 'Y';
+		// PropertyIndex\QueryBuilder заменяет одиночный SECTION_ID на фасет привязки.
+		$facet = new Facet((int)$filter['IBLOCK_ID']);
+		if ($filter['ACTIVE'] === 'Y' && $facet->isValid()) {
+			// Ядро может заменить фасет привязки фасетами свойств или предложений.
+			foreach ($filter as $key => $value) {
+				if (
+					preg_match('/^(=|>=|<=|><)PROPERTY(_\d+)?$/i', (string)$key)
+					|| ($key === '=ID' && is_object($value))
+					|| $key === 'SUBQUERY'
+				) {
+					return null;
+				}
+			}
+			$table = $facet->getStorage()->getTableName();
+			$direct = $includeChildren ? '' : 'AND INCLUDE_SUBSECTIONS = 1';
+			return "SELECT SECTION_ID, ELEMENT_ID AS IBLOCK_ELEMENT_ID
+				FROM {$table}
+				WHERE SECTION_ID IN ({$idList}) AND FACET_ID = 1 AND VALUE_NUM = 0 AND VALUE = 0 {$direct}";
+		}
+
+		$scope = $filter['SECTION_SCOPE'] ?? '';
+		$scopeSql = match (true) {
+			$scope === 'IBLOCK'                               => 'AND link.ADDITIONAL_PROPERTY_ID IS NULL',
+			$scope === 'PROPERTY'                             => 'AND link.ADDITIONAL_PROPERTY_ID IS NOT NULL',
+			preg_match('/^PROPERTY_(\d+)$/', $scope, $m) === 1 => 'AND link.ADDITIONAL_PROPERTY_ID = ' . (int)$m[1],
+			default                                           => '',
+		};
+
+		// Один элемент может быть привязан к нескольким потомкам одного раздела.
+		$join = $includeChildren
+			? 'INNER JOIN b_iblock_section child ON child.ID = link.IBLOCK_SECTION_ID
+			   INNER JOIN b_iblock_section parent ON parent.IBLOCK_ID = child.IBLOCK_ID
+			       AND parent.LEFT_MARGIN <= child.LEFT_MARGIN AND parent.RIGHT_MARGIN >= child.RIGHT_MARGIN'
+			: 'INNER JOIN b_iblock_section parent ON parent.ID = link.IBLOCK_SECTION_ID';
+		return "SELECT DISTINCT parent.ID AS SECTION_ID, link.IBLOCK_ELEMENT_ID
+			FROM b_iblock_section_element link
+			{$join}
+			WHERE parent.ID IN ({$idList}) {$scopeSql}";
 	}
 
 	private function isCurrentSection(array $section): bool

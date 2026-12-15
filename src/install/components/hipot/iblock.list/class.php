@@ -81,6 +81,8 @@ use function Opis\Closure\unserialize as UnserializeClosure; // from 4.4 version
  */
 class IblockList extends \CBitrixComponent
 {
+	use \Hipot\BitrixUtils\ComponentPaginationCache;
+
 	private const LINKED_CHAINS_CLASS = IblockElemLinkedChains::class;
 
 	/**
@@ -92,8 +94,12 @@ class IblockList extends \CBitrixComponent
 	{
 		\CpageOption::SetOptionString("main", "nav_page_in_session", "N");
 
-		$arParams['PAGEN_1']			    = (int)$_REQUEST['PAGEN_1'];
-		$arParams['SHOWALL_1']			    = (int)$_REQUEST['SHOWALL_1'];
+		$arParams['PAGEN_1'] = (int)($_REQUEST['PAGEN_1'] ?? 0);
+		$arParams['SHOWALL_1'] = (int)($_REQUEST['SHOWALL_1'] ?? 0);
+		$this->preparePaginationCache(
+			$arParams,
+			($arParams['PAGESIZE'] ?? 0) > 0 && ($arParams['NTOPCOUNT'] ?? 0) <= 0,
+		);
 		$arParams['NAV_TEMPLATE']		    = (trim($arParams['NAV_TEMPLATE']) != '') ? $arParams['NAV_TEMPLATE'] : '';
 		$arParams['NAV_SHOW_ALWAYS']	    = (trim($arParams['NAV_SHOW_ALWAYS']) == 'Y') ? 'Y' : 'N';
 		$arParams['ID_FIRST_QUERY']       = (trim($arParams['ID_FIRST_QUERY'] ?? '') === 'Y') ? 'Y' : 'N';
@@ -143,8 +149,15 @@ class IblockList extends \CBitrixComponent
 
 			$this->initChainBuilder();
 
-			foreach ($this->iterateItems($items) as $arItem) {
-				$arResult["ITEMS"][] = $this->prepareItem($arItem);
+			$rows = $this->iterateItems($items);
+			if ($arParams['GET_PROPERTY'] === 'Y') {
+				$rows = IblockUtils::withElementProperties(
+					$rows, false, $this->obChainBuilder ?? null, $arParams['SELECT_CHAINS_DEPTH']
+				);
+			}
+			foreach ($rows as $arItem) {
+				$this->modifyItem($arItem);
+				$arResult["ITEMS"][] = $arItem;
 			}
 
 			$this->releaseChainBuilder();
@@ -318,32 +331,6 @@ class IblockList extends \CBitrixComponent
 		// Создаем объект до цикла по элементам, т.к. в него складываются уже выбранные цепочки в качестве кеша.
 		$className = static::LINKED_CHAINS_CLASS;
 		$this->obChainBuilder = new $className();
-	}
-
-	private function prepareItem(array $arItem): array
-	{
-		if ($this->arParams['GET_PROPERTY'] === "Y") {
-			// QUERY 2
-			$arItem['PROPERTIES'] = IblockUtils::selectElementProperties(
-				(int)$arItem['ID'],
-				(int)$arItem["IBLOCK_ID"],
-				false,
-				["EMPTY" => "N"],
-				($this->arParams['SELECT_CHAINS'] === 'Y' ? $this->obChainBuilder : null),
-				(int)$this->arParams['SELECT_CHAINS_DEPTH']
-			);
-		}
-
-		/*
-		 * TOFUTURE Всяческие довыборки на каждый элемент $arItem по произвольному
-		 * параметру $arParams писать тут
-		 * оставить комментарий по параметру, где этот параметр используется.
-		 * Предпочтительнее это делать в result_modifier.php
-		 */
-
-		$this->modifyItem($arItem);
-
-		return $arItem;
 	}
 
 	private function modifyItem(array &$arItem): void

@@ -16,13 +16,13 @@ use Bitrix\Main\ORM\Data\DataManager;
 
 /**
  * @var $eventManager EventManager
- * @var $request \Bitrix\Main\HttpRequest
  */
 
 // region admin UI
 
 // Remove admin notify message after execute updaters
-$eventManager->addEventHandler('main', 'OnProlog', static function () use ($request) {
+$eventManager->addEventHandler('main', 'OnProlog', static function () {
+	$request = BitrixEngine::getInstance()->request;
 	if ($request === null || (defined('IS_BETA_TESTER') && !IS_BETA_TESTER) || !$request->isAdminSection()) {
 		return;
 	}
@@ -51,8 +51,9 @@ $eventManager->addEventHandler('main', 'OnProlog', static function () use ($requ
 });
 
 // Add meta-IDs of the information blocks in the administrative menu
-$eventManager->addEventHandler("main", "OnBuildGlobalMenu", static function (&$aGlobalMenu, &$aModuleMenu) use ($request) {
-	if (!defined('IS_BETA_TESTER') || !IS_BETA_TESTER || !$request->isAdminSection()) {
+$eventManager->addEventHandler("main", "OnBuildGlobalMenu", static function (&$aGlobalMenu, &$aModuleMenu) {
+	$request = BitrixEngine::getInstance()->request;
+	if ($request === null || !defined('IS_BETA_TESTER') || !IS_BETA_TESTER || !$request->isAdminSection()) {
 		return;
 	}
 	foreach ($aModuleMenu as $k => $arMenu) {
@@ -67,8 +68,9 @@ $eventManager->addEventHandler("main", "OnBuildGlobalMenu", static function (&$a
 });
 
 // Add meta-data to property names (ID and CODE), example: Article: 123, CML2_ARTICLE
-$eventManager->addEventHandler('main', 'OnEndBufferContent', static function (&$strContent) use ($request) {
-	if (!defined('IS_BETA_TESTER') || !IS_BETA_TESTER) {
+$eventManager->addEventHandler('main', 'OnEndBufferContent', static function (&$strContent) {
+	$request = BitrixEngine::getInstance()->request;
+	if ($request === null || !defined('IS_BETA_TESTER') || !IS_BETA_TESTER) {
 		return;
 	}
 	$arAllowedUrls = ['/bitrix/admin/cat_product_edit.php', '/bitrix/admin/iblock_element_edit.php'];
@@ -154,8 +156,9 @@ $eventManager->addEventHandler(	"main", "OnAdminListDisplay",
 
 // Очистка настроек форм по-умолчанию для всех админов при галочке "Установить данные настройки по умолчанию для всех пользователей"
 // @see https://www.hipot-studio.com/Codex/form_iblock_element_settings/
-$eventManager->addEventHandler('main', 'OnBeforeEndBufferContent', static function () use ($request) {
-	if (! $request->isPost()) {
+$eventManager->addEventHandler('main', 'OnBeforeEndBufferContent', static function () {
+	$request = BitrixEngine::getInstance()->request;
+	if (!$request?->isPost()) {
 		return;
 	}
 	

@@ -248,3 +248,25 @@ it('resizes images inside HTML and optionally links to the original', function (
 	)
 		->not->toContain('width="999"', 'height="888"');
 });
+
+it('uses the active request for a reused image processor and keeps an explicit override', function () use (&$imgIntegrationFixtures, &$imgIntegrationCacheTag): void {
+	$engine = \Hipot\Services\BitrixEngine::getInstance();
+	$previous = $engine->request;
+	$stale = $this->createMock(\Bitrix\Main\HttpRequest::class);
+	$stale->expects($this->never())->method('isHttps');
+	try {
+		$engine->request = $stale;
+		$resizer = imgIntegrationResizer($imgIntegrationCacheTag);
+		$engine->refreshContext();
+		$fileId = (int)$imgIntegrationFixtures[0]['DETAIL_PICTURE']['ID'];
+		expect($resizer->doResize($fileId, 43, 33, Img::M_CROP, true)['ID'])->toBe($fileId);
+
+		$explicit = $this->createMock(\Bitrix\Main\HttpRequest::class);
+		$explicit->expects($this->once())->method('isHttps')->willReturn(false);
+		$explicit->method('getServer')->willReturn($engine->request->getServer());
+		$resizer = new Img(config: ['tag' => $imgIntegrationCacheTag], request: $explicit);
+		expect($resizer->doResize($fileId, 43, 33, Img::M_CROP, true)['ID'])->toBe($fileId);
+	} finally {
+		$engine->request = $previous;
+	}
+});

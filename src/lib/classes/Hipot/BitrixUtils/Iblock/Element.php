@@ -13,6 +13,7 @@ use Bitrix\Main\Config\Option;
 use Bitrix\Main\Error;
 use Bitrix\Main\Result;
 use Hipot\IbAbstractLayer\IblockElemLinkedChains;
+use Hipot\Services\ReferenceDataCache;
 use Hipot\Types\UpdateResult;
 use Hipot\Utils\UUtils;
 
@@ -21,13 +22,10 @@ use function FormatText;
 
 trait Element
 {
-	/** @var array<int, array<string, array{byId: array, byXmlId: array, default: ?array}>> */
-	private static array $propertyEnumCache = [];
-
 	/** Clear after direct enum changes in this request, or between worker jobs. */
 	public static function clearPropertyEnumCache(): void
 	{
-		self::$propertyEnumCache = [];
+		ReferenceDataCache::clearEnums();
 	}
 
 	// region /*********************** iblock elements **************************/
@@ -96,6 +94,7 @@ trait Element
 		}
 
 		if ($bUpd) {
+			ReferenceDataCache::forgetElement($ID);
 			return new UpdateResult(['RESULT' => $ID, 'STATUS' => UpdateResult::STATUS_OK]);
 		}
 
@@ -118,16 +117,16 @@ trait Element
 			return false;
 		}
 
-		static $cacheProcess;
-		$cacheKey = $fieldVal . '|' . $iblockId;
+		$cache = ReferenceDataCache::forIblock($iblockId);
 
-		if (isset($cacheProcess[$cacheKey])) {
-			return $cacheProcess[$cacheKey];
+		$cached = $cache->elementId($fieldVal);
+		if ($cached !== null) {
+			return $cached;
 		}
 
 		$checkBase = self::checkElementExistsByNameOrCode($fieldVal, $iblockId, 'name');
 		if ($checkBase) {
-			$cacheProcess[$cacheKey] = $checkBase;
+			return $cache->rememberElement($fieldVal, $checkBase);
 		} else {
 			$resultAdd = self::addElementToDb([
 				'ACTIVE'        => 'Y',
@@ -138,9 +137,8 @@ trait Element
 			if ($resultAdd->STATUS != UpdateResult::STATUS_OK) {
 				return false;
 			}
-			$cacheProcess[$cacheKey] = (int)$resultAdd->RESULT;
+			return $cache->rememberElement($fieldVal, (int)$resultAdd->RESULT);
 		}
-		return $cacheProcess[$cacheKey];
 	}
 
 	/**
@@ -214,17 +212,12 @@ trait Element
 		if (! is_object($rsItems)) {
 			return $rsItems;
 		}
-		while ($arItem = $rsItems->GetNext()) {
-			if ($SelectAllProps === true) {
-				$arItem['PROPERTIES'] = self::selectElementProperties(
-					$arItem['ID'],
-					$arItem['IBLOCK_ID'],
-					onlyValue: $OnlyPropsValue,
-					obChainBuilder: $obChainBuilder,
-					selectChainsDepth: $selectChainsDepth,
-				);
-			}
-			$arResult[] = $arItem;
+		$items = self::iterateElementRows($rsItems);
+		if ($SelectAllProps === true) {
+			$items = self::withElementProperties($items, $OnlyPropsValue, $obChainBuilder, $selectChainsDepth);
+		}
+		foreach ($items as $item) {
+			$arResult[] = $item;
 		}
 		if ($returnOneIfOnlyOneSelected && count($arResult) == 1) {
 			$arResult = current($arResult);
@@ -233,6 +226,187 @@ trait Element
 		unset($obChainBuilder);
 
 		return $arResult;
+	}
+
+	protected static function iterateElementRows($result): \Generator
+	{
+		while ($row = $result->GetNext()) {
+			yield $row;
+		}
+	}
+
+	/** Дополняет строки GetNext() свойствами, сохраняя порядок и повторы ID. */
+	public static function withElementProperties(
+		iterable $items,
+		bool $onlyValue = false,
+		?IblockElemLinkedChains $builder = null,
+		int $depth = IblockElemLinkedChains::DEFAULT_SELECT_LEVEL,
+	): \Generator {
+		$context = new PropertyLoadContext();
+		$batch = [];
+		$index = 0;
+		foreach ($items as $item) {
+			$batch[$index++] = $item;
+			if (count($batch) === $context->batchSize) {
+				yield from self::loadPropertyBatch($batch, $context, $onlyValue, $builder, $depth);
+				$batch = [];
+			}
+		}
+		yield from self::loadPropertyBatch($batch, $context, $onlyValue, $builder, $depth);
+	}
+
+	protected static function loadPropertyBatch(
+		array $items,
+		PropertyLoadContext $context,
+		bool $onlyValue = false,
+		?IblockElemLinkedChains $builder = null,
+		int $depth = IblockElemLinkedChains::DEFAULT_SELECT_LEVEL,
+	): \Generator {
+		$groups = [];
+		foreach ($items as $item) {
+			$id = (int)$item['ID'];
+			$groups[(int)$item['IBLOCK_ID']][$id] = $id;
+		}
+
+		$properties = [];
+		foreach ($groups as $iblockId => $ids) {
+			if (count($ids) === 1 || $iblockId <= 0) {
+				foreach ($ids as $id) {
+					$properties[$id] = self::selectElementProperties($id, $iblockId, $onlyValue);
+				}
+				continue;
+			}
+
+			foreach (self::propertyRows($iblockId, array_values($ids), $context) as $id => $rows) {
+				$properties[$id] = self::formatPropertyRows($rows, $onlyValue, null, $depth);
+			}
+		}
+		if ($builder && !$onlyValue) {
+			$builder->attachChainsWithContext($properties, $depth, $context);
+		}
+		foreach ($items as $index => $item) {
+			$item['PROPERTIES'] = $properties[(int)$item['ID']] ?? [];
+			yield $index => $item;
+		}
+	}
+
+	private static function propertyRows(int $iblockId, array $ids, PropertyLoadContext $context): \Generator
+	{
+		[$definitions, $groups, $lists] = $context->metadata($iblockId);
+
+		$values = [];
+		foreach ($groups as $active => $propertyIds) {
+			$part = [];
+			$filter = ['ACTIVE' => $active];
+			if ($lists) {
+				$filter['ID'] = $propertyIds;
+			}
+			CIBlockElement::GetPropertyValuesArray(
+				$part,
+				$iblockId,
+				['ID' => $ids],
+				$filter,
+				['GET_RAW_DATA' => 'Y', 'USE_PROPERTY_ID' => 'Y', 'PROPERTY_FIELDS' => ['ID']],
+			);
+			foreach ($part as $id => $fields) {
+				$values[$id] = ($values[$id] ?? []) + $fields;
+			}
+		}
+
+		if ($lists) {
+			self::appendListValues($values, $iblockId, $ids, $lists, $context);
+		}
+		foreach ($values as $id => $fields) {
+			yield $id => self::expandPropertyRows($definitions, $fields);
+		}
+	}
+
+	/** @param array<int, bool> $lists ID свойства => множественность */
+	private static function appendListValues(array &$values, int $iblockId, array $ids, array $lists, PropertyLoadContext $context): void
+	{
+		$result = CIBlockElement::GetPropertyValues($iblockId, ['ID' => $ids], true, ['ID' => array_keys($lists)]);
+		$raw = $enumIds = [];
+		while ($row = $result->Fetch()) {
+			foreach ($lists as $propertyId => $multiple) {
+				$value = $row[$propertyId] ?? null;
+				if ($value === null || $value === false || $value === '' || $value === []) {
+					continue;
+				}
+				$raw[$row['IBLOCK_ELEMENT_ID']][$propertyId] = [
+					'VALUE_ENUM_ID'     => $value,
+					'PROPERTY_VALUE_ID' => $row['PROPERTY_VALUE_ID'][$propertyId] ?? null,
+					'DESCRIPTION'       => $row['DESCRIPTION'][$propertyId] ?? null,
+				];
+				foreach ($multiple ? $value : [$value] as $id) {
+					$enumIds[(int)$id] = (int)$id;
+				}
+			}
+		}
+		$enums = $context->enums($enumIds);
+
+		$extended = CIBlockElement::GetIBVersion($iblockId) == 2;
+		foreach ($raw as $elementId => $fields) {
+			foreach ($fields as $propertyId => $field) {
+				$options = $enums[$propertyId] ?? [];
+				if ($lists[$propertyId]) {
+					$field = self::resolveMultipleList($field, $options);
+				} else {
+					$enum = $options[$field['VALUE_ENUM_ID']] ?? [];
+					$field['PROPERTY_VALUE_ID'] ??= $extended ? "$elementId:$propertyId" : null;
+					$field['VALUE_ENUM'] = $enum['VALUE'] ?? ($extended ? '' : null);
+					$field['VALUE_XML_ID'] = $enum['XML_ID'] ?? null;
+					$field['VALUE_SORT'] = $enum['SORT'] ?? null;
+				}
+				$values[$elementId][$propertyId] = $field;
+			}
+		}
+	}
+
+	private static function resolveMultipleList(array $field, array $options): array
+	{
+		$resolved = [];
+		foreach ($field['VALUE_ENUM_ID'] as $index => $id) {
+			if (!isset($options[$id])) {
+				continue;
+			}
+			$enum = $options[$id];
+			$resolved['VALUE_ENUM_ID'][] = $enum['ID'];
+			$resolved['VALUE_ENUM'][] = $enum['VALUE'];
+			$resolved['VALUE_XML_ID'][] = $enum['XML_ID'];
+			$resolved['VALUE_SORT'][] = $enum['SORT'];
+			$resolved['PROPERTY_VALUE_ID'][] = $field['PROPERTY_VALUE_ID'][$index] ?? null;
+			$resolved['DESCRIPTION'][] = $field['DESCRIPTION'][$index] ?? null;
+		}
+		// Как в GetPropertyValuesArray, при отсутствии всех вариантов сохраняем исходные ID.
+		return $resolved ?: $field;
+	}
+
+	private static function expandPropertyRows(array $definitions, array $fields): \Generator
+	{
+		foreach ($definitions as $id => $property) {
+			$field = $fields[$id] ?? [];
+			$multiple = $property['MULTIPLE'] === 'Y';
+			$list = $property['PROPERTY_TYPE'] === PropertyTable::TYPE_LIST;
+			$values = $field[$list ? 'VALUE_ENUM_ID' : 'VALUE'] ?? null;
+			if ($values === null || $values === false || $values === '') {
+				continue;
+			}
+			if ($multiple && $list) {
+				// Пакетный API сортирует варианты по SORT и подписи, GetProperty читает строки привязок.
+				$order = $field['PROPERTY_VALUE_ID'];
+				asort($order, SORT_NUMERIC);
+				$values = array_replace($order, $values);
+			}
+			foreach ($multiple ? $values : [$values] as $index => $value) {
+				$row = $property;
+				$row['PROPERTY_VALUE_ID'] = $multiple ? ($field['PROPERTY_VALUE_ID'][$index] ?? null) : $field['PROPERTY_VALUE_ID'];
+				$row['VALUE'] = $value;
+				foreach (['DESCRIPTION', 'VALUE_ENUM', 'VALUE_XML_ID', 'VALUE_SORT'] as $key) {
+					$row[$key] = $multiple ? ($field[$key][$index] ?? null) : ($field[$key] ?? null);
+				}
+				yield $row;
+			}
+		}
 	}
 
 	/**
@@ -265,15 +439,30 @@ trait Element
 			}
 		}
 
-		$PROPERTIES = [];
-		// QUERY 2
 		$arFilter = ["EMPTY" => "N"];
 		foreach ($exFilter as $fieldName => $filterValue) {
 			$arFilter[$fieldName] = $filterValue;
 		}
 		$db_props = CIBlockElement::GetProperty($IBLOCK_ID, $ID, ["sort" => "asc"], $arFilter);
-		while ($ar_props = $db_props->Fetch()) {
+		if ($obChainBuilder instanceof IblockElemLinkedChains && $initializeChainBuilder && !$onlyValue) {
+			$properties = [$ID => self::formatPropertyRows(self::fetchPropertyRows($db_props), false, null, $selectChainsDepth)];
+			$obChainBuilder->attachChains($properties, $selectChainsDepth);
+			return $properties[$ID];
+		}
+		return self::formatPropertyRows(self::fetchPropertyRows($db_props), $onlyValue, $obChainBuilder, $selectChainsDepth, $initializeChainBuilder);
+	}
 
+	private static function fetchPropertyRows($db_props): \Generator
+	{
+		while ($ar_props = $db_props->Fetch()) {
+			yield $ar_props;
+		}
+	}
+
+	private static function formatPropertyRows(iterable $rows, $onlyValue, $obChainBuilder, int $selectChainsDepth, bool $initializeChainBuilder = true): array
+	{
+		$PROPERTIES = [];
+		foreach ($rows as $ar_props) {
 			// довыборка цепочек глубиной 3, магия цепочек в ключе CHAIN
 			if (is_object($obChainBuilder) && $ar_props['PROPERTY_TYPE'] == PropertyTable::TYPE_ELEMENT) {
 				if ($initializeChainBuilder) {
@@ -641,7 +830,8 @@ trait Element
 			$xmlId = trim($xmlId);
 		}
 
-		if (!isset(self::$propertyEnumCache[$iblockId][$propertyCode])) {
+		$cache = ReferenceDataCache::forIblock($iblockId);
+		if (!isset($cache->enums[$propertyCode])) {
 			$rows = PropertyEnumerationTable::query()
 				->setSelect(['ID', 'PROPERTY_ID', 'XML_ID', 'VALUE', 'DEF', 'SORT'])
 				->where('PROPERTY.IBLOCK_ID', $iblockId)
@@ -664,10 +854,10 @@ trait Element
 					$map['default'] ??= $row;
 				}
 			}
-			self::$propertyEnumCache[$iblockId][$propertyCode] = $map;
+			$cache->enums[$propertyCode] = $map;
 		}
 
-		$map = self::$propertyEnumCache[$iblockId][$propertyCode];
+		$map = $cache->enums[$propertyCode];
 		if ($id !== null) {
 			return $map['byId'][$id] ?? null;
 		}
@@ -710,8 +900,8 @@ trait Element
 			return false;
 		}
 
-		static $lists = [];
-		if (!isset($lists[$iblockId][$propCode])) {
+		$cache = ReferenceDataCache::forIblock($iblockId);
+		if (!isset($cache->labels[$propCode])) {
 			$property = CIBlockProperty::GetList([], ['IBLOCK_ID' => $iblockId, 'CODE' => $propCode])->Fetch();
 			if (!$property) {
 				return false;
@@ -721,10 +911,10 @@ trait Element
 			foreach (self::selectPropertyEnumArray((int)$property['ID']) as $enumValue) {
 				$values[trim($enumValue['VALUE'])] = $enumValue['ID'];
 			}
-			$lists[$iblockId][$propCode] = ['id' => (int)$property['ID'], 'values' => $values];
+			$cache->labels[$propCode] = ['id' => (int)$property['ID'], 'values' => $values];
 		}
 
-		$list =& $lists[$iblockId][$propCode];
+		$list =& $cache->labels[$propCode];
 		if (isset($list['values'][$val])) {
 			return (int)$list['values'][$val];
 		}
@@ -739,7 +929,7 @@ trait Element
 		}
 
 		$list['values'][$val] = (int)$enumId;
-		self::clearPropertyEnumCache();
+		unset($cache->enums[$propCode]);
 		return (int)$enumId;
 	}
 
@@ -873,12 +1063,10 @@ trait Element
 			$element['IBLOCK_ID'] = self::getElementIblockId($element['ID']);
 		}
 
-		static $pricesByCatalog = [];
-		$pricesKey = serialize([(int)$element['IBLOCK_ID'], $priceCodes]);
-		$prices = $pricesByCatalog[$pricesKey] ??= \CIBlockPriceTools::GetCatalogPrices(
-			$element['IBLOCK_ID'],
-			$priceCodes,
-		);
+		$cache = ReferenceDataCache::forIblock((int)$element['IBLOCK_ID']);
+		$prices = $cache->prices($priceCodes, static fn() => \CIBlockPriceTools::GetCatalogPrices(
+			$element['IBLOCK_ID'], $priceCodes
+		));
 
 		$bNeedSelect = false;
 		$arSelect = ['ID', 'IBLOCK_ID'];

@@ -69,12 +69,42 @@ bitrix [main 23.600+](https://dev.1c-bitrix.ru/docs/versions.php?lang=ru&module=
 
 ### Объектная модель-обертка над инфоблоками
 
-Подробности про [Abstract Iblock Elements Layer](docs/ABSTRACT_IBLOCK_ELEMENT_LAYER.MD)
+Выборка цепочек связанных элементов через `IblockElemLinkedChains` поддерживается и в новых проектах. Подробности в [Abstract Iblock Elements Layer](docs/ABSTRACT_IBLOCK_ELEMENT_LAYER.MD).
 
 ### Два ключевых аспекта, концепции фреймворка:
 
 1. Это **фасад**, т.е. фреймворк оберточного типа для удобства использования (facade поверх Bitrix)
 2. Это **микрофрейморк**, т.е. по-минимуму нужных методов, ничего избыточного и лишнего (microframework с минимальным набором абстракций).
+
+## Как устроен hipot.framework
+
+Код проекта может подключить готовый компонент или вызвать нужный класс напрямую.
+Например, [`hipot:iblock.list`](docs/components/hipot_iblock_list.md) готовит список для шаблона.
+Если ID уже известны, [`IblockElemLinkedChains::getChainsByIds()`](docs/ABSTRACT_IBLOCK_ELEMENT_LAYER.MD#получение-цепочек-по-массиву-id) вернёт цепочки без запуска компонента.
+
+### Архитектура · UML-диаграмма компонентов
+
+Пунктирная стрелка указывает на зависимость. Например, [`BitrixEngine`](docs/services.md)
+даёт доступ к текущему пользователю и сервисам ядра. При событии `OnBeforeProlog`
+[обработчик](src/lib/handlers/engine_context.php) обновляет контекст того же экземпляра.
+
+![Зависимости компонента списка, обработчика пролога и PhpCacher от Iblock, BitrixEngine и ядра Bitrix](docs/img/hipot-architecture.svg)
+
+[Открыть схему крупнее](docs/img/hipot-architecture.svg) · [Работа с инфоблоками](docs/iblock.md) · [Кеширование функций через PhpCacher](docs/cacher.md)
+
+### Как строится список · UML-диаграмма действий
+
+У [компонента списка](src/install/components/hipot/iblock.list/class.php) есть собственный кеш результата Bitrix.
+При попадании в кеш компонент пропускает выборку. При промахе он получает страницу элементов.
+Ниже показан успешный сценарий с непустым списком. Зелёные действия повторяются для каждого пакета.
+
+![От проверки кеша через выборку элементов, загрузку свойств и связанных цепочек до вывода шаблона](docs/img/hipot-list-activity.svg)
+
+Чтобы получить связанные элементы, включите `GET_PROPERTY` и `SELECT_CHAINS` одновременно.
+Для прямых связей задайте `SELECT_CHAINS_DEPTH = 1`. На каждом уровне построитель
+собирает уникальные ID, загружает их пакетами и восстанавливает порядок привязок.
+
+[Открыть схему крупнее](docs/img/hipot-list-activity.svg) · [Параметры компонента](docs/components/hipot_iblock_list.md) · [Глубина цепочек и память](docs/ABSTRACT_IBLOCK_ELEMENT_LAYER.MD#размер-пакета-и-глубина)
 
 ### Правила по коду:
 

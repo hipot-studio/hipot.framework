@@ -16,14 +16,14 @@ use Bitrix\Main\ORM\Data\DataManager;
 
 /**
  * @var $eventManager EventManager
- * @var $request \Bitrix\Main\HttpRequest
  */
 
 // region some SEO fixes in public pages and js-appConfig array
 
 // отрисовка 404 страницы с прерыванием текущего буфера и замены его на содержимое 404
-$eventManager->addEventHandler('main', 'OnEpilog', static function () use ($request, $eventManager) {
-	if ($request->isAdminSection() || $request->isAjaxRequest()) {
+$eventManager->addEventHandler('main', 'OnEpilog', static function () use ($eventManager) {
+	$request = BitrixEngine::getInstance()->request;
+	if ($request === null || $request->isAdminSection() || $request->isAjaxRequest()) {
 		return;
 	}
 	global $APPLICATION;
@@ -42,7 +42,11 @@ $eventManager->addEventHandler('main', 'OnEpilog', static function () use ($requ
 		CompositeEngine::setEnable(false);
 		
 		// region re-get one time 404 page
-		$eventManager->addEventHandler('main', 'OnEndBufferContent', static function (&$content) use ($request) {
+		$eventManager->addEventHandler('main', 'OnEndBufferContent', static function (&$content) {
+			$request = BitrixEngine::getInstance()->request;
+			if ($request === null) {
+				return;
+			}
 			$contCacheFile = Loader::getDocumentRoot() . sprintf('/upload/404_%s_cache.html', Application::getInstance()?->getContext()?->getSite());
 			if (is_file($contCacheFile) && ((time() - filemtime($contCacheFile)) > 3600 * 24 * 7)) {
 				unlink($contCacheFile);
@@ -63,7 +67,8 @@ $eventManager->addEventHandler('main', 'OnEpilog', static function () use ($requ
 $eventManager->addEventHandler('main', 'OnEpilog', [AssetsContainer::class, 'onEpilogSendAssets']);
 
 // delete system scripts (Use only when not needed composite dynamic blocks)
-$eventManager->addEventHandler('main', 'OnEndBufferContent', static function (&$cont) use ($request) {
+$eventManager->addEventHandler('main', 'OnEndBufferContent', static function (&$cont) {
+	$request = BitrixEngine::getInstance()->request;
 	if ($request === null || $request->isAdminSection()) {
 		return;
 	}

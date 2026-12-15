@@ -76,40 +76,87 @@ $arItem['PROPS'] = Hipot\BitrixUtils\PhpCacher::cache(
 <b>кластеризовать хранение элементов кэша</b>, т.к. их может быть огромное кол-во, равномерно складывая в поддиректории <code>/bitrix/cache/php/salon_list_prop_salon_id/*</code>
 
 ### Тегированный кэш
-По умолчанию класс использует тегированный кэш и помечает кэш связью с указанными тегами. Для выборок из инфоблоков тут не явное поведение, т.к. сами выборки помечают кэш внутри своих GetList, но как есть.  
-Внутри функции-замыкания можно помечать итоговый кэш:
+
+`PhpCacher::cache()` открывает контекст тегирования, если `PHPCACHER_TAGGED_CACHE_AUTOSTART` не определена или равна `true`.
+В [constants.php](../src/lib/constants.php) установлено `false`. Для отдельного вызова используйте `cacheWithOptions()`.
+
 ```php
-$statusesCnt = PhpCacher::cache('some_cache_with_tags', 3600 * 24 * 30 * 12 /* one year */, static function () {
-    $result = [];
-    
-    // ... select result
-    BitrixEngine::getInstance()->taggedCache->registerTag("tag_1");
-    BitrixEngine::getInstance()->taggedCache->registerTag("tag_2")
+use Hipot\BitrixUtils\PhpCacher;
+use Hipot\BitrixUtils\PhpCacherOptions;
 
-    return $result;
-});
-
-// clear cache 'some_cache_with_tags' in some event place:
-BitrixEngine::getInstance()->taggedCache->clearByTag("tag_2");
+$items = PhpCacher::cacheWithOptions(
+    tagName: 'catalog_items',
+    cacheTime: 3600,
+    callbackFunction: static function (array $params) {
+        $params['cacher']->get()->registerTag('catalog_prices');
+        return getCatalogItems($params['iblockId']);
+    },
+    options: new PhpCacherOptions(taggedCache: true),
+    params: ['iblockId' => 43],
+);
 ```
 
-А если нужно отключить тегированный кэш, т.е. четко зафиксировать время кэша на переданное, можно использовать класс-синглтон <code>\Hipot\Services\BitrixEngine</code>, пример выборки статистики:
-```php
-$statusesCnt = PhpCacher::cache('total_statistic', 3600 * 24 * 30, static function () {
-	// use hard cache this block
-	BitrixEngine::getInstance()->taggedCache->abortTagCache();
+Здесь `getCatalogItems()` — функция проекта. Для очистки из обработчика изменения цен используйте
+`PhpCacher::clearByManagedTags('catalog_prices')` при включённом управляемом кэше.
 
-	// CIBlockElement::GetList used taggedCache inside yourself
-	$rs = CIBlockElement::GetList(['CNT' => 'DESC'], ['IBLOCK_ID' => Settings::BIDS_PROTOKOLS], ['CODE']);
-	$statusesCnt = [];
-	while ($ar = $rs->Fetch()) {
-		$ar['CODE_NAME'] = Statistic::getStatusText($ar['CODE']);
-		$ar['STATUS_NAME'] = trim($ar['CODE']) == '' ? 'не заполнено' :  $ar['CODE_NAME'];
-		$statusesCnt[ $ar['STATUS_NAME'] ] = $ar['CNT'];
-	}
-	return $statusesCnt;
-});
+- `taggedCache: true` открывает контекст при расчёте данных.
+- `taggedCache: false` отключает собственный контекст. Вызовы `registerTag()` через этот экземпляр пропускаются.
+- `taggedCache: null` наследует глобальную настройку. Это значение по умолчанию.
+- `cacheServiceName: null` наследует глобальный выбор движка, пустая строка выбирает стандартный кеш, имя службы задаёт движок явно.
+  В старом `cache()` непустая глобальная константа по-прежнему имеет приоритет над аргументом.
+
+Для отключения тегирования передайте `new PhpCacherOptions(taggedCache: false)`. Ручной вызов `abortTagCache()`
+внутри callback может закрыть внешний контекст. Прямые регистрации через Bitrix и автоматические теги запросов
+инфоблока по-прежнему могут попасть в активные внешние контексты.
+
+Оба метода используют одинаковые ключи. Настройки не входят в ключ и не передаются в callback.
+При попадании в кэш теги повторно не регистрируются. Если меняете политику тегирования для существующих данных,
+очистите соответствующую директорию на выбранном движке или дождитесь истечения TTL.
+
+### Кэширование отрицательного результата
+
+Если callback вернул `false`, Bitrix сохраняет это логическое значение в обычном поле `VARS`.
+При повторном обращении до истечения TTL метод возвращает `false` с пустым `PhpCacher::$LAST_ERROR`.
+При TTL 0 callback выполняется каждый раз. Для отказа от записи верните `null`.
+
+Ключи и формат существующих записей сохранены. Если старая версия записала другое значение вместо
+`false`, оно сохраняет прежний смысл до очистки директории или истечения TTL.
+
+### Очистка на выбранном движке
+
+`PhpCacher::clearDirByTag($tagName)` учитывает `PHPCACHER_DEFAULT_CACHE_SERVICE`.
+
+Для удаления одного варианта вызовите `PhpCacher::clearEntry($tagName, $params, $options)`. Передавайте те же параметры в том же порядке и с теми же типами, что при записи. По умолчанию `$params = []`, `$options = null`. Для конкретного движка укажите `PhpCacherOptions` с соответствующим `cacheServiceName`. Другие записи каталога сохраняются.
+Если при записи вы явно выбрали службу, передайте те же настройки при очистке.
+
+```php
+use Hipot\BitrixUtils\PhpCacher;
+use Hipot\BitrixUtils\PhpCacherOptions;
+
+$options = new PhpCacherOptions(cacheServiceName: 'cache.memcache');
+$user = PhpCacher::cacheWithOptions(
+    'users',
+    3600,
+    static fn(array $params) => \CUser::GetByID($params['id'])->Fetch(),
+    $options,
+    ['id' => 7]
+);
+
+// В обработчике изменения пользователей
+PhpCacher::clearDirByTagWithOptions('users', $options);
 ```
+
+Очистка затрагивает все варианты параметров в указанной директории выбранного движка.
+Пустое имя директории пропускается. Для стандартного движка при заданной глобальной службе
+используйте `new PhpCacherOptions(cacheServiceName: '')`. Метод `clearByManagedTags()` по-прежнему
+делегирует инвалидацию управляемых тегов ядру Bitrix.
+
+### Ошибки вложенных вызовов
+
+Сразу после вложенного вызова `PhpCacher::$LAST_ERROR` содержит его результат диагностики.
+После завершения внешнего вызова доступна только его ошибка. Успех, включая возврат `false` из callback,
+оставляет пустую строку. При `null` запись отменяется, метод возвращает `false` и устанавливает
+`NO DATA PUSH TO CACHE...`. Исключения передаются вызывающему коду, ошибка вложенного вызова при этом сбрасывается.
 
 ### Возможность кэшировать данные в разных местах
 

@@ -2,14 +2,15 @@
 namespace Hipot\BitrixUtils;
 
 use Hipot\BitrixUtils\Iblock\Element;
+use Hipot\BitrixUtils\Iblock\IblockUpdateScope;
 use Hipot\BitrixUtils\Iblock\Section;
 use Hipot\Services\BitrixEngine;
+use Hipot\Services\ReferenceDataCache;
 use Hipot\Model\EntityHelper;
 
 use Bitrix\Iblock\IblockTable,
 	Bitrix\Iblock\PropertyTable,
 	Bitrix\Main\Loader,
-	Bitrix\Iblock\PropertyIndex\Manager,
 	CIblock,
 	_CIBElement;
 
@@ -32,14 +33,10 @@ class Iblock extends _CIBElement
 
 	use Section;
 
-	/** @var array<int, array<int, array<string, array<string, mixed>>>> */
-	private static array $propertiesByCodeCache = [];
-
 	/** Clears request-local property maps after property changes or between worker jobs. */
 	public static function clearPropertiesByCodeCache(): void
 	{
-		self::$propertiesByCodeCache = [];
-		self::clearPropertyEnumCache();
+		ReferenceDataCache::clearProperties();
 	}
 
 	/**
@@ -106,8 +103,9 @@ class Iblock extends _CIBElement
 			return [];
 		}
 		$mode = (int)$activeOnly;
-		if (isset(self::$propertiesByCodeCache[$iblockId][$mode])) {
-			return self::$propertiesByCodeCache[$iblockId][$mode];
+		$cache = ReferenceDataCache::forIblock($iblockId);
+		if (isset($cache->properties[$mode])) {
+			return $cache->properties[$mode];
 		}
 
 		$query = PropertyTable::query()
@@ -138,7 +136,7 @@ class Iblock extends _CIBElement
 			$properties[$code] = $property;
 		}
 
-		return self::$propertiesByCodeCache[$iblockId][$mode] = $properties;
+		return $cache->properties[$mode] = $properties;
 	}
 
 	// region /*********************** cache and tag cache performance tweaks **************************/
@@ -175,11 +173,7 @@ class Iblock extends _CIBElement
 	 */
 	public static function startMultipleElemsUpdate(int $iblockId): void
 	{
-		Manager::enableDeferredIndexing();
-		if (Loader::includeModule('catalog')) {
-			\Bitrix\Catalog\Product\Sku::enableDeferredCalculation();
-		}
-		\CIBlock::disableTagCache($iblockId);
+		IblockUpdateScope::begin($iblockId);
 	}
 
 	/**
@@ -190,16 +184,13 @@ class Iblock extends _CIBElement
 	 */
 	public static function endMultipleElemsUpdate(int $iblockId): void
 	{
-		\CIBlock::enableTagCache($iblockId);
-		\CIBlock::clearIblockTagCache($iblockId);
+		IblockUpdateScope::finish($iblockId);
+	}
 
-		if (Loader::includeModule('catalog')) {
-			\Bitrix\Catalog\Product\Sku::disableDeferredCalculation();
-			\Bitrix\Catalog\Product\Sku::calculate();
-		}
-
-		Manager::disableDeferredIndexing();
-		Manager::runDeferredIndexing($iblockId);
+	/** Выполняет пакет с восстановлением режимов Bitrix даже при исключении. */
+	public static function withMultipleElemsUpdate(int $iblockId, callable $callback): mixed
+	{
+		return IblockUpdateScope::run($iblockId, $callback);
 	}
 
 	// endregion

@@ -368,30 +368,7 @@ namespace {
 		}
 	}
 
-	class CIBlock
-	{
-		public static function GetPanelButtons(int $iblockId, int $elementId, int $sectionId, array $options): array
-		{
-			return [
-				'edit' => [
-					'edit_element' => ['ACTION_URL' => "/edit/{$elementId}"],
-					'delete_element' => ['ACTION_URL' => "/delete/{$elementId}"],
-					'edit_section' => ['ACTION_URL' => "/edit-section/{$sectionId}"],
-					'delete_section' => ['ACTION_URL' => "/delete-section/{$sectionId}"],
-				],
-			];
-		}
-
-		public static function GetComponentMenu(string $mode, array $buttons): array
-		{
-			return compact('mode', 'buttons');
-		}
-
-		public static function GetArrayByID(int $iblockId, string $field): string
-		{
-			return "{$iblockId}:{$field}";
-		}
-	}
+	require_once __DIR__ . '/CIBlock.php';
 
 	class CComponentEngine
 	{

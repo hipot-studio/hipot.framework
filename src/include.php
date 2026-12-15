@@ -19,7 +19,7 @@ if (file_exists(__DIR__ . '/lib/ib_props_memcache.php')) {
 	require_once  __DIR__ . '/lib/ib_props_memcache.php';
 }
 
-// Abstract Iblock Elements Layer (deprecated, better use d7 orm iblock api)
+// Abstract Iblock Elements Layer. Выборка цепочек через IblockElemLinkedChains поддерживается.
 if (file_exists(__DIR__ . '/lib/iblock_layer_model.php')) {
 	require_once __DIR__ . '/lib/iblock_layer_model.php';
 }

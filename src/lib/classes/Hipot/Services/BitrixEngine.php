@@ -46,40 +46,44 @@ final class BitrixEngine
 
 	public static function initInstance(): self
 	{
+		$app = Application::getInstance();
+
 		return new self(
-			Application::getInstance(),
-			Application::getInstance()?->getContext()?->getRequest(),
-			self::getCurrentUser(),
-			Cache::createInstance(['actual_data' => false]), // "locking mode" @see https://dev.1c-bitrix.ru/community/blogs/rns/interesnye-izmeneniya-v-main-2400.php
-			Application::getInstance()->getTaggedCache(),
-			Asset::getInstance(),
-			Application::getInstance()->getSession(),
-			ServiceLocator::getInstance(),
-			Application::getConnection(),
-			EventManager::getInstance(),
-			Application::getInstance()->getSessionLocalStorageManager()
+			app: $app,
+			request: $app->getContext()?->getRequest(),
+			user: self::getCurrentUser(),
+			cache: Cache::createInstance(['actual_data' => false]), // locking mode
+			taggedCache: $app->getTaggedCache(),
+			asset: Asset::getInstance(),
+			session: $app->getSession(),
+			serviceLocator: ServiceLocator::getInstance(),
+			connection: Application::getConnection(),
+			eventManager: EventManager::getInstance(),
+			sessionLocalStorageManager: $app->getSessionLocalStorageManager(),
 		);
 	}
 
 	/**
-	 * CurrentUser::get()->isAdmin() вызывает ошибку Uncaught Error: Call to a member function isAdmin() on null, когда нет $USER
-	 * (везде в порядке выполнения страницы https://dev.1c-bitrix.ru/api_help/main/general/pageplan.php до п.1.9) и агентах.<br>
-	 *
-	 * геттера к внутреннему приватному полю нет, чтобы можно было проверять так:<br>
-	 *
-	 * <code>CurrentUser::getCUser() !== null && CurrentUser::get()->isAdmin()</code><br>
-	 *
-	 * а по хорошему сделать проверку на инварианты: не создавать объект CurrentUser в методе get(), если global $USER === null
-	 * тогда можно было бы использовать nullsafe-operator:<br><br>
-	 *
-	 * <code>CurrentUser::get()?->isAdmin()</code>
+	 * Обновляет запрос и пользователя без замены фасада и его сервисов.
+	 * У экземпляра без приложения сохраняется явно переданный запрос.
+	 */
+	public function refreshContext(): void
+	{
+		$request = $this->app === null ? $this->request : $this->app->getContext()?->getRequest();
+		$user = self::getCurrentUser();
+
+		$this->request = $request;
+		$this->user = $user;
+	}
+
+	/**
+	 * До инициализации CUser возвращает null. Для гостя с объектом CUser доступен CurrentUser.
 	 */
 	public static function getCurrentUser(): ?CurrentUser
 	{
-		$bInternalUserExists = ( (function () {
-				return $this->cuser;
-			})->bindTo(CurrentUser::get(), CurrentUser::get()) )() !== null;
-		return $bInternalUserExists ? CurrentUser::get() : null;
+		// global $USER создаёт отсутствующий ключ даже при чтении.
+		/** @noinspection GlobalVariableUsageInspection */
+		return ($GLOBALS['USER'] ?? null) instanceof \CUser ? CurrentUser::get() : null;
 	}
 
 	/**
@@ -90,7 +94,7 @@ final class BitrixEngine
 	public static function getCurrentUserD0(): \CUser
 	{
 		global $USER;
-		if (! is_a($USER, \CUser::class)) {
+		if (!($USER instanceof \CUser)) {
 			$USER = new \CUser();
 		}
 		return $USER;
@@ -115,7 +119,7 @@ final class BitrixEngine
 	public static function getAppD0(): \CMain
 	{
 		global $APPLICATION;
-		if (! is_a($APPLICATION, \CMain::class)) {
+		if (!($APPLICATION instanceof \CMain)) {
 			$APPLICATION = new \CMain();
 		}
 		return $APPLICATION;
@@ -133,10 +137,9 @@ final class BitrixEngine
 	}
 
 	/**
-	 * Static method returns database connection for the specified name.
-	 * If name is empty - default connection is returned.
-	 * @param string $name Name of database connection. If empty - default connection.
-	 * @return \Bitrix\Main\Data\Connection|\Bitrix\Main\DB\Connection|null
+	 * Возвращает соединение из пула приложения. Пустое имя выбирает стандартное соединение.
+	 * Внедрённое свойство $connection при этом не меняется.
+	 * @return Connection|null
 	 */
 	public function getConnection(string $name = "")
 	{
@@ -153,6 +156,9 @@ final class BitrixEngine
 	{
 		if ($this->request->isAdminSection()) {
 			$site = SiteTable::getByDomain($this->request->getHttpHost(), $this->request->getRequestedPageDirectory());
+			if (is_array($site) && isset($site['LID'])) {
+				return $site['LID'];
+			}
 			return SiteTable::wakeUpObject($site)->getLid();
 		}
 		return $this->app->getContext()->getSite();
@@ -165,6 +171,6 @@ final class BitrixEngine
 	 */
 	public function getManagedCache(): \Bitrix\Main\Data\ManagedCache
 	{
-		return self::getInstance()->app->getManagedCache();
+		return ($this->app ?? self::getInstance()->app)->getManagedCache();
 	}
 }

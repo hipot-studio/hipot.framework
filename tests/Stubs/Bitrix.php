@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Bitrix\Main {
 	use Bitrix\Main\Data\LocalStorage\SessionLocalStorageManager;
+	use Bitrix\Main\Data\ManagedCache;
 	use Bitrix\Main\Data\TaggedCache;
 	use Bitrix\Main\DB\Connection;
 	use Bitrix\Main\Session\SessionInterface;
@@ -192,11 +193,12 @@ namespace Bitrix\Main {
 
 	class Application
 	{
+		private ?ManagedCache $managedCache = null;
 		private static self $instance;
 		private static Connection $connection;
 
 		public function __construct(
-			private readonly Context $context,
+			private Context $context,
 			private readonly TaggedCache $taggedCache,
 			private readonly SessionInterface $session,
 			private readonly SessionLocalStorageManager $sessionLocalStorageManager,
@@ -223,6 +225,16 @@ namespace Bitrix\Main {
 		public function getContext(): Context
 		{
 			return $this->context;
+		}
+
+		public function setContext(Context $context): void
+		{
+			$this->context = $context;
+		}
+
+		public function getManagedCache(): ManagedCache
+		{
+			return $this->managedCache ??= new ManagedCache();
 		}
 
 		public function getTaggedCache(): TaggedCache
@@ -316,19 +328,21 @@ namespace Bitrix\Main {
 
 	final class SiteTable
 	{
-		public static string $siteId = 's1';
+		public static array|string $site = ['LID' => 's1'];
+		public static int $wakeUpCalls = 0;
 		/** @var array{host: string, directory: string}|null */
 		public static ?array $lastLookup = null;
 
-		public static function getByDomain(string $host, string $directory): string
+		public static function getByDomain(string $host, string $directory): array|string
 		{
 			self::$lastLookup = ['host' => $host, 'directory' => $directory];
-			return self::$siteId;
+			return self::$site;
 		}
 
-		public static function wakeUpObject(string $siteId): SiteObject
+		public static function wakeUpObject(array|string $site): SiteObject
 		{
-			return new SiteObject($siteId);
+			self::$wakeUpCalls++;
+			return new SiteObject(is_array($site) ? $site['LID'] : $site);
 		}
 	}
 }
@@ -430,20 +444,29 @@ namespace Bitrix\Main\Data\LocalStorage {
 namespace Bitrix\Main\Engine {
 	class CurrentUser
 	{
-		private static self $instance;
-
 		public function __construct(private readonly mixed $cuser = null)
 		{
 		}
 
 		public static function set(self $currentUser): void
 		{
-			self::$instance = $currentUser;
+			$GLOBALS['USER'] = $currentUser->cuser;
 		}
 
 		public static function get(): self
 		{
-			return self::$instance;
+			$user = $GLOBALS['USER'] ?? null;
+			return new self($user instanceof \CUser ? $user : null);
+		}
+
+		public function getId(): ?int
+		{
+			return $this->cuser?->id;
+		}
+
+		public function isAdmin(): bool
+		{
+			return $this->cuser?->admin ?? false;
 		}
 	}
 }
@@ -579,6 +602,9 @@ namespace {
 
 	class CUser
 	{
+		public function __construct(public ?int $id = null, public bool $admin = false)
+		{
+		}
 	}
 
 	class CMain

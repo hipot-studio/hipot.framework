@@ -265,9 +265,9 @@ final class Catalog
 			$iblockId = IblockUtils::getElementIblockId($productId);
 		}
 
-		static $arMainCatalog;
-		if (!isset($arMainCatalog[$iblockId])) {
-			$arMainCatalog[$iblockId] = \CCatalogSku::GetInfoByIBlock($iblockId);
+		$cache = \Hipot\Services\ReferenceDataCache::forIblock($iblockId);
+		if (!isset($cache->catalog)) {
+			$cache->catalog = \CCatalogSku::GetInfoByIBlock($iblockId) ?: [];
 
 			$siteList = [];
 			$iterator = Iblock\IblockSiteTable::getList([
@@ -279,11 +279,11 @@ final class Catalog
 				$siteList[] = $row['SITE_ID'];
 			}
 			unset($row, $iterator);
-			$arMainCatalog[$iblockId]['SITE_ID'] = $siteList;
+			$cache->catalog['SITE_ID'] = $siteList;
 		}
 
 		$arParams = [];
-		$catalog = $arMainCatalog[$iblockId];
+		$catalog = $cache->catalog;
 		if (($catalog['CATALOG_TYPE'] ?? null) === \CCatalogSku::TYPE_OFFERS) {
 			$arParams['SKU']        = 'Y';
 			$arParams['SKU_PARAMS'] = [
@@ -295,7 +295,7 @@ final class Catalog
 		$arParams['DISCOUNT_FIELDS'] = [
 			"ACTIVE_FROM", 'ACTIVE_TO', 'NAME', 'ID', 'SITE_ID', 'SORT', 'NAME', 'VALUE_TYPE', 'VALUE'
 		];
-		$arParams['SITE_ID']         = $arMainCatalog[$iblockId]['SITE_ID'];
+		$arParams['SITE_ID']         = $cache->catalog['SITE_ID'];
 
 		$arDiscountList = \CCatalogDiscount::GetDiscountForProduct(['ID' => $productId, 'IBLOCK_ID' => $iblockId], $arParams);
 		if (PHP_SAPI == 'cli') {

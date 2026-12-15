@@ -31,8 +31,10 @@ if ($dataClass !== null) {
 
 ### Прежние методы поиска
 
-- `getHightloadBlockTable(int $hlblockId, string $hiBlockName, bool $returnEntityClass = false): array|string|false|null` отдаёт приоритет положительному ID. При поиске по имени пробелы учитываются в самом запросе. В режиме метаданных возвращает строку таблицы, `false` при отсутствии совпадения или `null`, если поиск пропущен. При `$returnEntityClass = true` компилирует результат и возвращает имя класса. В проверенном ядре компиляция отсутствующего блока приводит к исключению.
-- `getDataManagerByHiId($hlblockId): string|false` и `getDataManagerByHiCode(string $hiBlockName): string|false` возвращают `false` для неположительного ID и пустого имени соответственно. При остальных аргументах работают через режим компиляции `getHightloadBlockTable()`. Для проверки наличия блока удобнее nullable-контракт `getDataManager()`.
+Для совместимости с наследниками типы возврата этих трёх методов указаны только в PHPDoc.
+
+- `getHightloadBlockTable(int $hlblockId, string $hiBlockName, bool $returnEntityClass = false)` отдаёт приоритет положительному ID. При поиске по имени пробелы учитываются в самом запросе. В режиме метаданных возвращает строку таблицы, `false` при отсутствии совпадения или `null`, если поиск пропущен. При `$returnEntityClass = true` компилирует результат и возвращает имя класса. В проверенном ядре компиляция отсутствующего блока приводит к исключению.
+- `getDataManagerByHiId($hlblockId)` и `getDataManagerByHiCode(string $hiBlockName)` возвращают `false` для неположительного ID и пустого имени соответственно. При остальных аргументах работают через режим компиляции `getHightloadBlockTable()`. Для проверки наличия блока удобнее nullable-контракт `getDataManager()`.
 
 ### Схема блока
 
@@ -51,7 +53,7 @@ if ($dataClass !== null) {
 
 ### Чтение и сброс кеша
 
-`getCustomSettingsList(string $hiBlockName = self::CS_HIBLOCK_NAME, int $cacheTtl = self::CACHE_TTL): bool|array` возвращает карту `[UF_CODE => UF_VALUE]`. Код должен быть уникален на уровне данных проекта. При дубликате поздняя строка перезаписывает значение, а порядок среди одинаковых кодов не задан. На промахе кеша указанный блок должен существовать и содержать оба поля. Отрицательный TTL приводит к `false` от [PhpCacher](cacher.md).
+`getCustomSettingsList(string $hiBlockName = self::CS_HIBLOCK_NAME, int $cacheTtl = self::CACHE_TTL): bool|array` возвращает карту `[UF_CODE => UF_VALUE]`. Код должен быть уникален на уровне данных проекта. При дубликате поздняя строка перезаписывает значение, а порядок среди одинаковых кодов не задан. Пустое после обрезки пробелов имя даёт `false` без обращения к кешу. Если при промахе кеша блок не найден, метод возвращает `false` и отменяет запись в `PhpCacher`. Существующий блок должен содержать оба поля. Для блока без записей метод возвращает пустой массив. Отрицательный TTL приводит к `false` от [PhpCacher](cacher.md).
 
 ```php
 use Hipot\BitrixUtils\HiBlockApps;
@@ -60,10 +62,31 @@ $settings = HiBlockApps::getCustomSettingsList();
 $supportEmail = is_array($settings) ? ($settings['support_email'] ?? '') : '';
 ```
 
-Чтение использует отдельный ключ для каждого имени блока и общий тег `CS_CACHE_TAG = 'hi_custom_settings'`. Сброс тега очищает кеш всех реестров. Для чтения одного значения из стандартного реестра доступна [функция __hiCs()](functions.md#для-работы-с-hl-блоками). Она хранит первую загруженную карту до конца текущего выполнения PHP и применяет непустое значение по умолчанию также к значениям, которые PHP считает пустыми, в том числе к строке `'0'`.
+### Очистка кеша настроек
 
-- `clearCustomSettingsCacheHandler(Event $event): void` завершает работу, если среди результатов события есть результат другого типа, кроме `SUCCESS`. Иначе очищает кеш реестра, кеш компонента `hipot:hiblock.list` и ORM-кеш сущности, а при композитном хранилище Memcached удаляет весь композитный кеш. Стандартная регистрация в [hi_block.php](../src/lib/handlers/hi_block.php) подписывает метод на `CustomSettingsOnAfterAdd`, `CustomSettingsOnAfterUpdate` и `CustomSettingsOnAfterDelete`. Для другого имени блока события регистрируются отдельно.
-- `clearEntityOrmCacheHandler(Event $event): void` вызывает `cleanCache()` у сущности события, если та предоставляет этот метод.
+Используйте системное имя блока с тем же регистром, что в `NAME`. Ключи реестров в каталоге `CS_CACHE_TAG = 'hi_custom_settings'` сохранились. После записи `clearCustomSettingsCacheHandler()` удаляет только ключ соответствующего имени. Для принудительного сброса всех реестров по-прежнему доступен `PhpCacher::clearDirByTag(HiBlockApps::CS_CACHE_TAG)`.
+
+[hi_block.php](../src/lib/handlers/hi_block.php) подписывает обработчик на `CustomSettingsOnAfterAdd`, `CustomSettingsOnAfterUpdate` и `CustomSettingsOnAfterDelete`. Для других имён зарегистрируйте аналогичные события отдельно. Обработчик пропускает событие, если какой-либо результат отличается от `SUCCESS`. HL DataManager сам очищает ORM-кеш перед этими событиями. Метод `clearEntityOrmCacheHandler()` остаётся доступным для явной очистки.
+
+При изменении `CustomSettings` сбрасывается также локальная карта [__hiCs()](functions.md#для-работы-с-hl-блоками). В режиме управляемого кеша чтение настроек регистрирует тег `hi_custom_settings:<NAME>` во внешней области кеширования даже при попадании в кеш. Bitrix очищает по тегу весь связанный каталог. Для независимых данных выделяйте разные каталоги. Без управляемого кеша обработчик очищает каталоги [hipot:hiblock.list](components/hipot_hiblock_list.md) по ID и имени блока на всех сайтах.
+
+Для зависимого внешнего кеша `PhpCacher` откройте область тегов явно через `cacheWithOptions()` с `new PhpCacherOptions(taggedCache: true, cacheServiceName: '')`. В поставляемом `constants.php` автоматическое открытие области отключено. Без неё внешняя запись сохраняется до своего TTL или ручной очистки.
+
+### Зависимые страницы композита
+
+Если известны все страницы, выводящие настройки, задайте их в инициализации проекта, доступной и при записи из админки или CLI. Функция вызывается только при очистке. Для разных доменов и вариантов приватного ключа перечислите каждый вариант.
+
+```php
+use Bitrix\Main\Composite\Page;
+use Hipot\BitrixUtils\HiBlockApps;
+
+HiBlockApps::setSettingsCompositePages('CustomSettings', static function (): iterable {
+    yield new Page('/', 'example.org');
+    yield new Page('/contacts/', 'example.org');
+});
+```
+
+Обработчик вызывает `delete()` у каждой указанной страницы. Неполный список оставит пропущенные страницы со старыми настройками. Если настройки не используются в статическом HTML, передайте `static fn() => []`. Без регистрации или после передачи `null` сохраняется прежнее поведение — полный сброс композита Memcached. Другие хранилища без регистрации не очищаются.
 
 ### Объявление по датам
 

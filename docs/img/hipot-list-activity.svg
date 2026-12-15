@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="770" viewBox="0 0 960 770" role="img" aria-labelledby="title desc">
+  <title id="title">Действия компонента hipot:iblock.list</title>
+  <desc id="desc">При попадании в кеш компонент выдаёт готовый результат. Иначе выбирает страницу, при необходимости загружает свойства и цепочки, обрабатывает строки и подключает шаблон.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M1 1 L9 5 L1 9" fill="none" stroke="#405b72" stroke-width="2"/>
+    </marker>
+    <style>
+      text { font-family: 'Segoe UI', Arial, sans-serif; text-anchor: middle; fill: #17324d; font-size: 17px }
+      .title { font-size: 19px; font-weight: 700 }
+      .label { font-weight: 600; font-size: 15px; fill: #435e76 }
+      .blue { fill: #eaf2ff; stroke: #507fce }
+      .green { fill: #e2f6f1; stroke: #218471 }
+      .amber { fill: #fff3d8; stroke: #b57918 }
+      .base { fill: #edf1f6; stroke: #657e96 }
+      .line { fill: none; stroke: #405b72; stroke-width: 2; marker-end: url(#arrow) }
+    </style>
+  </defs>
+  <rect width="960" height="770" rx="16" fill="#fafcff"/>
+  <circle cx="238" cy="25" r="10" fill="#17324d"/>
+  <path class="line" d="M238 35 V54"/>
+  <rect x="63" y="55" width="350" height="48" rx="16" class="blue" stroke-width="1.7"/>
+  <text x="238" y="85" class="title">Проверить кеш компонента</text>
+  <path class="line" d="M238 103 V124"/>
+  <path class="amber" stroke-width="2" d="M238 125 l22 15 -22 15 -22 -15 Z"/>
+  <path class="line" d="M260 140 H529"/>
+  <text x="389" y="128" class="label">[есть результат]</text>
+  <rect x="530" y="116" width="360" height="48" rx="16" class="base" stroke-width="1.7"/>
+  <text x="710" y="146" class="title">Вывести результат из кеша</text>
+  <path class="line" d="M890 140 H931 V738 H881"/>
+  <path class="line" d="M238 155 V200"/>
+  <text x="325" y="184" class="label">[нужна выборка]</text>
+  <rect x="50" y="201" width="376" height="70" rx="16" class="blue" stroke-width="1.7"/>
+  <text x="238" y="229" class="title">Получить страницу элементов</text>
+  <text x="238" y="253" class="">Сразу с полями или сначала по ID</text>
+  <path class="line" d="M238 271 V309"/>
+  <path class="amber" stroke-width="2" d="M238 310 l22 15 -22 15 -22 -15 Z"/>
+  <path class="line" d="M260 325 H519"/>
+  <text x="389" y="312" class="label">[GET_PROPERTY = Y]</text>
+  <rect x="520" y="290" width="380" height="70" rx="16" class="green" stroke-width="1.7"/>
+  <text x="710" y="318" class="title">Загрузить свойства пакета</text>
+  <text x="710" y="342" class="">До 100 строк, группировка по инфоблоку</text>
+  <path class="line" d="M710 360 V392"/>
+  <path class="amber" stroke-width="2" d="M710 393 l22 15 -22 15 -22 -15 Z"/>
+  <path class="line" d="M710 423 V469"/>
+  <text x="812" y="450" class="label">[SELECT_CHAINS = Y]</text>
+  <rect x="520" y="470" width="380" height="70" rx="16" class="green" stroke-width="1.7"/>
+  <text x="710" y="498" class="title">Построить цепочки по уровням</text>
+  <text x="710" y="522" class="">Уникальные ID до заданной глубины</text>
+  <path class="line" d="M688 408 H480 V537"/>
+  <text x="579" y="397" class="label">[без цепочек]</text>
+  <path class="line" d="M710 540 V555 H503"/>
+  <path class="line" d="M238 340 V539"/>
+  <text x="325" y="371" class="label">[без свойств]</text>
+  <path class="amber" stroke-width="2" d="M238 540 l22 15 -22 15 -22 -15 Z"/>
+  <path class="line" d="M238 570 V624"/>
+  <rect x="50" y="625" width="376" height="70" rx="16" class="blue" stroke-width="1.7"/>
+  <text x="238" y="653" class="title">Подготовить ITEMS</text>
+  <text x="238" y="677" class="">Применить MODIFY_ITEM, если задан</text>
+  <path class="line" d="M426 660 H529"/>
+  <rect x="530" y="625" width="340" height="70" rx="16" class="blue" stroke-width="1.7"/>
+  <text x="700" y="653" class="title">Подключить шаблон</text>
+  <text x="700" y="677" class="">Передать элементы и навигацию</text>
+  <circle cx="867" cy="738" r="13" fill="none" stroke="#17324d" stroke-width="2"/><circle cx="867" cy="738" r="8" fill="#17324d"/>
+  <path class="line" d="M700 695 V738 H853"/>
+  <path class="amber" stroke-width="2" d="M480 540 l22 15 -22 15 -22 -15 Z"/>
+  <path class="line" d="M458 555 H261"/>
+</svg>

@@ -141,6 +141,99 @@ it('selects nested catalog sections by their parent section id', function (): vo
 	}
 });
 
+it('counts section bindings in one query and matches native counts', function () use (
+	&$fixtureSectionIds,
+	&$fixtureElementIds,
+): void {
+	$suffix = bin2hex(random_bytes(6));
+	$section = new CIBlockSection();
+	$ids = [];
+	foreach (['root', 'left', 'right', 'empty'] as $key) {
+		$id = $section->Add([
+			'IBLOCK_ID'         => CATALOG_IBLOCK_ID,
+			'IBLOCK_SECTION_ID' => $ids['root'] ?? false,
+			'NAME'              => "$key $suffix",
+			'CODE'              => "$key-$suffix",
+		]);
+		expect($id)->not->toBeFalse($section->LAST_ERROR);
+		$ids[$key] = (int)$id;
+		$fixtureSectionIds[] = (int)$id;
+	}
+	$element = new CIBlockElement();
+	foreach (['shared', 'single', 'inactive'] as $key) {
+		$id = $element->Add([
+			'IBLOCK_ID'         => CATALOG_IBLOCK_ID,
+			'IBLOCK_SECTION_ID' => $ids['left'],
+			'IBLOCK_SECTION'    => $key === 'shared' ? [$ids['left'], $ids['right']] : [$ids['left']],
+			'ACTIVE'            => $key === 'inactive' ? 'N' : 'Y',
+			'NAME'              => "$key $suffix",
+			'CODE'              => "$key-$suffix",
+		]);
+		expect($id)->not->toBeFalse($element->LAST_ERROR);
+		$fixtureElementIds[] = (int)$id;
+	}
+
+	$params = [
+		'FILTER'       => ['ID' => array_values($ids)],
+		'ORDER'        => ['ID' => 'ASC'],
+		'SELECT_COUNT' => 'Y',
+	];
+	foreach ([
+		['right', [], 1],
+		['left', ['ACTIVE_DATE' => 'Y', 'SECTION_SCOPE' => 'IBLOCK'], 2],
+		['left', ['ACTIVE' => 'N'], 1],
+		['root', ['ACTIVE' => 'N', 'INCLUDE_SUBSECTIONS' => 'Y'], 1],
+		['left', ['ACTIVE' => 'N', 'SECTION_SCOPE' => 'PROPERTY'], 0],
+		['left', ['!PROPERTY_MORE_PHOTO' => false], 0],
+		['empty', [], 0],
+		['root', ['INCLUDE_SUBSECTIONS' => 'Y'], 2],
+		['left', ['ID' => [$fixtureElementIds[0]]], 1],
+		['right', ['SECTION_SCOPE' => 'PROPERTY'], null],
+		['left', ['SECTION_ACTIVE' => 'Y'], 2],
+		['left', ['SECTION_ID' => $ids['empty']], 2],
+	] as [$key, $extra, $expected]) {
+		$filter = array_merge(
+			['IBLOCK_ID' => CATALOG_IBLOCK_ID, 'ACTIVE' => 'Y', 'INCLUDE_SUBSECTIONS' => 'N'],
+			$extra,
+			['SECTION_ID' => $ids[$key]],
+		);
+		$native = (int)CIBlockElement::GetList(['SORT' => 'ASC'], $filter, [], false, ['ID']);
+		if ($expected !== null) {
+			expect($native)->toBe($expected);
+		}
+		[$result] = includeIblockSectionForIntegration($params + [
+			'SELECTED_SECTION_ID'      => $ids[$key],
+			'SELECT_COUNT_ELEM_FILTER' => $extra,
+		]);
+		expect($result['CUR_SECTION']['ELEMENT_CNT_FROM_ELEMS'])->toBe($native);
+	}
+
+	$connection = \Bitrix\Main\Application::getConnection();
+	$tracker = $connection->startTracker(true);
+	try {
+		[$result, $html] = includeIblockSectionForIntegration($params + [
+			'ID_FIRST_QUERY'      => 'Y',
+			'PAGESIZE'            => 2,
+			'SELECTED_SECTION_ID' => $ids['left'],
+		]);
+	} finally {
+		$connection->stopTracker();
+	}
+	$counts = array_values(array_filter($tracker->getQueries(), static fn($query) =>
+		str_contains($query->getSql(), 'GROUP BY bindings.SECTION_ID')
+	));
+	expect($counts)->toHaveCount(1)
+		->and($counts[0]->getSql())->toContain(" IN ({$ids['root']},{$ids['left']})")
+		->and($result['CUR_SECTION']['ELEMENT_CNT_FROM_ELEMS'])->toBe(2)
+		->and($html)->not->toContain("right $suffix");
+
+	[$withoutCount] = includeIblockSectionForIntegration([
+		'FILTER'              => $params['FILTER'],
+		'SELECTED_SECTION_ID' => $ids['left'],
+	]);
+	expect($withoutCount['CUR_SECTION'])->not->toHaveKey('ELEMENT_CNT_FROM_ELEMS');
+});
+
 it('selects active iblock sections and prepares the current section', function () use (
 	&$fixtureElementIds,
 	&$fixtureSectionIds,

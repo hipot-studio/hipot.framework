@@ -8,6 +8,7 @@
  */
 namespace Hipot\IbAbstractLayer;
 
+use Hipot\BitrixUtils\Iblock\PropertyLoadContext;
 use Hipot\IbAbstractLayer\Types\IblockElementItem,
 	Hipot\BitrixUtils\Iblock,
 	Hipot\Types\Collection\Collection;
@@ -27,106 +28,188 @@ use Hipot\IbAbstractLayer\Types\IblockElementItem,
  */
 final class IblockElemLinkedChains extends Iblock
 {
-	/**
-	 * Корень получаемой цепочки
-	 * @var int|null
-	 */
-	private ?int $__topLevelId;
-
-	/**
-	 * Максимальный уровень вложенности
-	 * @var int
-	 */
-	private int $__maxLevel;
-
-	/**
-	 * Текущий уровень, для итераций
-	 * @var int
-	 */
-	private int $__level;
-	
-	/**
-	 * Уже выбранные элементы, чтобы не выбирать их вновь (кеш).
-	 * Ключ учитывает корневой элемент, ID элемента и доступную глубину цепочки.
-	 * @var array
-	 */
-	private array $__cacheItems;
-	
 	public const int DEFAULT_SELECT_LEVEL = 3;
+
+	private int $maxLevel = self::DEFAULT_SELECT_LEVEL;
+
+	/** Исходные строки без CHAIN по набору полей и ID. false означает отсутствующий элемент. */
+	private array $nodes = [];
 
 	public function __construct()
 	{
-		$this->__cacheItems = [];
+		// Построитель не требует результата выборки для конструктора _CIBElement.
 	}
 
-	/**
-	 * Инициализация получения цепочки
-	 * !! Нужно вызывать перед каждым вызовом getChains_r()
-	 *
-	 * @param int $maxLevel = 3 Максимальный уровень вложения (O)
-	 */
 	public function init(int $maxLevel = self::DEFAULT_SELECT_LEVEL): void
 	{
-		$this->__topLevelId = NULL;
-		$this->__maxLevel = (int)$maxLevel;
-		$this->__level = 0;
+		$this->maxLevel = $maxLevel;
+	}
+
+	/** Дополнительные поля выбираются только для корня. */
+	public function getChains_r(int $elementId, array $arSelect = [])
+	{
+		if ($this->maxLevel <= 0 || $elementId === 0) {
+			return null;
+		}
+		$this->preload([$elementId], $this->maxLevel, new PropertyLoadContext(), $arSelect);
+		$memo = [];
+		return $this->assemble($elementId, $elementId, $this->maxLevel, $memo, $arSelect);
 	}
 
 	/**
-	 * Рекурсивный метод получения цепочек
-	 *
-	 * @param int   $elementId корневой элемент для получения цепочки
-	 * @param array $arSelect = array() массив выбираемых полей, всегда выбираются "ID", "IBLOCK_ID", "DETAIL_PAGE_URL", "NAME"
-	 * Возвращает цепочку уровнем, указанным в init()
-	 *
-	 * @return array|void
+	 * Пакетный аналог getChains_r(). Сохраняет ключи, порядок и повторы входного массива.
+	 * @param array<array-key, int|string> $ids Целые ID или их десятичная запись.
+	 * @return array<array-key, array|false|null>
 	 */
-	public function getChains_r(int $elementId, array $arSelect = [])
+	public function getChainsByIds(array $ids, array $arSelect = []): array
 	{
-		$elementId = (int)$elementId;
-		
-		if ($this->__topLevelId == $elementId || $this->__level >= $this->__maxLevel) {
-			return;
-		}
-		if (! $this->__topLevelId) {
-			$this->__topLevelId = $elementId;
-		}
-		$cacheKey = $this->__topLevelId . ':' . $elementId . ':' . ($this->__maxLevel - $this->__level);
-		$this->__level++;
-
-		try {
-			// если элемент еще не выбирался с такой доступной глубиной
-			if (! isset($this->__cacheItems[$cacheKey])) {
-				$arSelectDef = ["ID", "IBLOCK_ID", "DETAIL_PAGE_URL", "NAME"];
-				$arSelect = array_merge($arSelect, $arSelectDef);
-				$arFilter = ['ID' => $elementId];
-				// QUERY 1
-				$rsItems = self::selectElementsByFilter([], $arFilter, false, false, $arSelect);
-
-				$arItem = false;
-				if ($arItem = $rsItems->GetNext()) {
-					// QUERY 2
-					$arItem['PROPERTIES'] = self::selectElementProperties(
-						$arItem['ID'],
-						$arItem["IBLOCK_ID"],
-						false,
-						["EMPTY" => "N"],
-						$this,
-						$this->__maxLevel,
-						false
-					);
-				}
-				$this->__cacheItems[$cacheKey] = $arItem;
-			} else {
-				$arItem = $this->__cacheItems[$cacheKey];
+		$normalized = $roots = [];
+		foreach ($ids as $key => $id) {
+			if (is_string($id) && preg_match('/^(-?)0*([0-9]+)$/D', $id, $parts)) {
+				$id = filter_var($parts[1] . $parts[2], FILTER_VALIDATE_INT);
 			}
+			if (!is_int($id)) {
+				throw new \InvalidArgumentException('Ожидается целочисленный ID элемента');
+			}
+			$normalized[$key] = $id;
+			$roots[$id] = $id;
+		}
+		$chains = $this->buildChains($roots, $this->maxLevel, new PropertyLoadContext(), $arSelect);
+		return array_map(static fn(int $id) => $chains[$id], $normalized);
+	}
 
-			return $arItem;
-		} finally {
-			$this->__level--;
+	/** Добавляет CHAIN ко всем привязкам пакета свойств, индексированного по ID элементов. */
+	public function attachChains(array &$properties, int $depth): void
+	{
+		$this->attachChainsWithContext($properties, $depth, new PropertyLoadContext());
+	}
+
+	protected function attachChainsWithContext(array &$properties, int $depth, PropertyLoadContext $context): void
+	{
+		$this->init($depth);
+		$roots = [];
+		foreach ($properties as $fields) {
+			if (!$fields) {
+				continue;
+			}
+			foreach (self::links($fields) as [, , $id]) {
+				$roots[$id] = $id;
+			}
+		}
+		$chains = $this->buildChains($roots, $depth, $context);
+		foreach ($properties as &$fields) {
+			if (!$fields) {
+				continue;
+			}
+			foreach (self::links($fields) as [$code, $index, $id]) {
+				self::setChain($fields, $code, $index, $chains[$id]);
+			}
 		}
 	}
-	
+
+	private function buildChains(array $roots, int $depth, PropertyLoadContext $context, array $select = []): array
+	{
+		$this->preload($roots, $depth, $context, $select);
+		$chains = [];
+		foreach ($roots as $id) {
+			$memo = [];
+			$chains[$id] = $this->assemble($id, $id, $depth, $memo, $select);
+		}
+		return $chains;
+	}
+
+	private static function links(array $fields): \Generator
+	{
+		foreach ($fields as $code => $property) {
+			$multiple = array_is_list($property);
+			foreach ($multiple ? $property : [$property] as $index => $row) {
+				if ($row['PROPERTY_TYPE'] === 'E') {
+					yield [$code, $multiple ? $index : null, (int)$row['VALUE']];
+				}
+			}
+		}
+	}
+
+	private static function setChain(array &$fields, $code, ?int $index, $chain): void
+	{
+		if ($index === null) {
+			$fields[$code]['CHAIN'] = $chain;
+		} else {
+			$fields[$code][$index]['CHAIN'] = $chain;
+		}
+	}
+
+	private function preload(array $ids, int $depth, PropertyLoadContext $context, array $select = []): void
+	{
+		$seen = [];
+		while ($depth > 0 && $ids) {
+			$key = serialize($select);
+			$level = [];
+			foreach ($ids as $id) {
+				if ($id > 0 && !isset($seen[$id])) {
+					$seen[$id] = true;
+					$level[$id] = $id;
+				}
+			}
+			$this->loadNodes($level, $key, $select, $context);
+			if (--$depth === 0) {
+				break;
+			}
+			$ids = [];
+			foreach ($level as $id) {
+				foreach (self::links($this->nodes[$key][$id]['PROPERTIES'] ?? []) as [, , $child]) {
+					$ids[$child] = $child;
+				}
+			}
+			if ($select && count($level) > 1) {
+				// Корень другой цепочки как потомок нужен с базовым набором полей.
+				$seen = [];
+			}
+			$select = [];
+		}
+	}
+
+	private function loadNodes(array $level, string $key, array $select, PropertyLoadContext $context): void
+	{
+		$missing = array_diff_key($level, $this->nodes[$key] ?? []);
+		foreach (array_chunk($missing, $context->batchSize) as $chunk) {
+			$result = self::selectElementsByFilter(
+				[], ['ID' => $chunk], false, false,
+				array_merge($select, ['ID', 'IBLOCK_ID', 'DETAIL_PAGE_URL', 'NAME'])
+			);
+			$rows = [];
+			while ($row = $result->GetNext()) {
+				$rows[(int)$row['ID']] ??= $row;
+			}
+			foreach (self::loadPropertyBatch($rows, $context) as $row) {
+				$this->nodes[$key][(int)$row['ID']] = $row;
+			}
+			foreach ($chunk as $id) {
+				$this->nodes[$key][$id] ??= false;
+			}
+		}
+	}
+
+	/** Кеш готовых ветвей действует только для одного корня и учитывает остаток глубины. */
+	private function assemble(int $id, int $root, int $remaining, array &$memo, array $select = []): array|false|null
+	{
+		if ($remaining <= 0 || $id === 0) {
+			return null;
+		}
+		if (isset($memo[$remaining][$id])) {
+			return $memo[$remaining][$id];
+		}
+		$item = $this->nodes[serialize($select)][$id] ?? false;
+		if (!$item) {
+			return false;
+		}
+		foreach (self::links($item['PROPERTIES']) as [$code, $index, $child]) {
+			$chain = $child === $root ? null : $this->assemble($child, $root, $remaining - 1, $memo);
+			self::setChain($item['PROPERTIES'], $code, $index, $chain);
+		}
+		return $memo[$remaining][$id] = $item;
+	}
+
 	/**
 	 * Преобразование цепочки связанных элементов из массива в объекты абстрактного уровня
 	 *
@@ -162,29 +245,12 @@ final class IblockElemLinkedChains extends Iblock
 			return $rsItems;
 		}
 
-		$arParams = $arResult = [];
-		$arParams['SELECT_CHAINS_DEPTH'] = defined('ABSTRACT_LAYER_SELECT_CHAINS_DEPTH') ? ABSTRACT_LAYER_SELECT_CHAINS_DEPTH : self::DEFAULT_SELECT_LEVEL;
-		$arResult["ITEMS"] = [];
-
-		$obChainBuilder = new self();
-
-		while ($arItem = $rsItems->GetNext()) {
-			// QUERY 2
-			$arItem['PROPERTIES'] = self::selectElementProperties(
-				(int)$arItem['ID'],
-				(int)$arItem["IBLOCK_ID"],
-				false,
-				["EMPTY" => "N"],
-				$obChainBuilder,
-				(int)$arParams['SELECT_CHAINS_DEPTH']
-			);
-
-			$arResult["ITEMS"][] = new IblockElementItem($arItem);
+		$depth = defined('ABSTRACT_LAYER_SELECT_CHAINS_DEPTH') ? ABSTRACT_LAYER_SELECT_CHAINS_DEPTH : self::DEFAULT_SELECT_LEVEL;
+		$items = [];
+		foreach (self::withElementProperties(self::iterateElementRows($rsItems), false, new self(), (int)$depth) as $row) {
+			$items[] = new IblockElementItem($row);
 		}
 
-		// освобождаем память от цепочек
-		unset($obChainBuilder);
-		
-		return new Collection($arResult["ITEMS"]);
+		return new Collection($items);
 	}
 }

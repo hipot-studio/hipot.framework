@@ -11,6 +11,8 @@ defined('B_PROLOG_INCLUDED') || die();
 use Bitrix\Highloadblock\HighloadBlockTable,
 	Bitrix\Main\Loader,
 	Hipot\Utils\UUtils;
+use Hipot\BitrixUtils\HiBlockApps;
+use Hipot\Services\BitrixEngine;
 
 use function Opis\Closure\unserialize as UnserializeClosure; // from 4.4 version of a library
 use function ShowError;
@@ -72,6 +74,8 @@ use function ShowError;
  */
 class HiblockList extends \CBitrixComponent
 {
+	use \Hipot\BitrixUtils\ComponentPaginationCache;
+
 	public const CACHE_TTL = 3600 * 24;
 
 	/**
@@ -87,8 +91,13 @@ class HiblockList extends \CBitrixComponent
 	{
 		\CPageOption::SetOptionString("main", "nav_page_in_session", "N");
 
-		$arParams['PAGEN_1']			    = (int)$_REQUEST['PAGEN_1'];
-		$arParams['SHOWALL_1']			    = (int)$_REQUEST['SHOWALL_1'];
+		$arParams['PAGEN_1']			    = (int)($_REQUEST['PAGEN_1'] ?? 0);
+		$arParams['SHOWALL_1']			    = (int)($_REQUEST['SHOWALL_1'] ?? 0);
+		$this->preparePaginationCache(
+			$arParams,
+			(int)($arParams['NTOPCOUNT'] ?? 0) <= 0,
+			max(1, $arParams['PAGEN_1']),
+		);
 		$arParams['NAV_TEMPLATE']		    = (trim($arParams['NAV_TEMPLATE']) != '') ? $arParams['NAV_TEMPLATE'] : '';
 		$arParams['NAV_SHOW_ALWAYS']	    = (trim($arParams['NAV_SHOW_ALWAYS']) == 'Y') ? 'Y' : 'N';
 		$arParams['ID_FIRST_QUERY']       = (trim($arParams['ID_FIRST_QUERY'] ?? '') === 'Y') ? 'Y' : 'N';
@@ -109,7 +118,14 @@ class HiblockList extends \CBitrixComponent
 			return false;
 		}
 
-		if ($this->startResultCache(false)) {
+		$identifier = is_numeric($arParams['HLBLOCK_ID'] ?? null)
+			? (int)$arParams['HLBLOCK_ID']
+			: (string)($arParams['HLBLOCK_CODE'] ?? '');
+		$directory = HiBlockApps::listCacheDirectory($identifier);
+		$cachePath = defined('BX_COMP_MANAGED_CACHE')
+			? BitrixEngine::getInstance()->getManagedCache()->getCompCachePath($directory)
+			: '/' . SITE_ID . $directory;
+		if ($this->startResultCache(false, false, $cachePath)) {
 			$hlblock = $this->getHlblock();
 			if (empty($hlblock)) {
 				ShowError('cant init HL-block');
@@ -117,6 +133,7 @@ class HiblockList extends \CBitrixComponent
 				return false;
 			}
 
+			HiBlockApps::registerSettingsDependency($hlblock['NAME']);
 			$entityClass = $this->resolveEntityClass($hlblock);
 			if (empty($entityClass)) {
 				return false;
@@ -130,17 +147,7 @@ class HiblockList extends \CBitrixComponent
 				$arOrder = ["ID" => "DESC"];
 			}
 
-			// limit
-			$limit = [
-				'iNumPage' => is_set($arParams['PAGEN_1']) ? $arParams['PAGEN_1'] : 1,
-				'bShowAll' => $arParams['NAV_SHOW_ALL'] == 'Y'
-			];
-			if ((int)$arParams["NTOPCOUNT"] > 0) {
-				$limit['nPageTop'] = (int)$arParams["NTOPCOUNT"];
-			}
-			if ((int)$arParams["PAGESIZE"] > 0) {
-				$limit['nPageSize'] = (int)$arParams["PAGESIZE"];
-			}
+			$topCount = (int)($arParams['NTOPCOUNT'] ?? 0);
 
 			$arSelect = ["*"];
 			if (!empty($arParams["SELECT"])) {
@@ -160,19 +167,19 @@ class HiblockList extends \CBitrixComponent
 			// endregion
 
 			$queryCache = ["ttl" => $arParams['CACHE_TIME_ORM'], "cache_joins" => true];
-			$result = $entityClass::getList([
+			$query = [
 				"order"  => $arOrder,
 				"select" => $this->usesIdFirstQuery() ? ['ID'] : $arSelect,
 				"filter" => $arFilter,
 				"group"  => $arGroupBy,
-				"limit"  => ($limit["nPageTop"] > 0) ? $limit["nPageTop"] : 0,
 				"cache"  => $queryCache
-			]);
+			];
 
 			// region pager
-			if ($limit["nPageTop"] <= 0) {
-				$result = new \CDBResult($result);
-				$result->NavStart($limit, false, true);
+			if ($topCount > 0) {
+				$result = $entityClass::getList($query + ['limit' => $topCount]);
+			} else {
+				$result = $this->loadPage($entityClass, $query);
 
 				$arResult["NAV_STRING"] = $result->GetPageNavStringEx(
 					$navComponentObject,
@@ -229,6 +236,46 @@ class HiblockList extends \CBitrixComponent
 
 		// IF NEED SOME USE WITH "SET_CACHE_KEYS"-params
 		return $arResult;
+	}
+
+	private function loadPage(string $entityClass, array $query): \CDBResult
+	{
+		$navigation = new \CDBResult();
+		$navigation->InitNavStartVars([
+			'iNumPage'  => max(1, $this->arParams['PAGEN_1']),
+			'nPageSize' => (int)($this->arParams['PAGESIZE'] ?? 0),
+			'bShowAll'  => ($this->arParams['NAV_SHOW_ALL'] ?? 'N') === 'Y',
+		]);
+
+		$page = $navigation->NavShowAll ? 1 : $navigation->PAGEN;
+		$size = $navigation->NavPageSize;
+		if ($page - 1 > intdiv(PHP_INT_MAX, $size)) {
+			$page = 1;
+		}
+
+		$query['count_total'] = true;
+		if (!$navigation->NavShowAll) {
+			$query['limit'] = $size;
+			$query['offset'] = ($page - 1) * $size;
+		}
+
+		$result = $entityClass::getList($query);
+		// Для пустой страницы ORM может вернуть offset вместо точного количества строк.
+		// Как и NavStart, возвращаем первую страницу при выходе за границы.
+		if ($page > 1 && !$result->getSelectedRowsCount()) {
+			$page = 1;
+			$query['offset'] = 0;
+			$result = $entityClass::getList($query);
+		}
+
+		$total = (int)$result->getCount();
+		$navigation->InitFromArray($result->fetchAll());
+		$navigation->NavRecordCount = $total;
+		$navigation->NavPageNomer = $page;
+		$navigation->NavPageSize = $navigation->NavShowAll && $total > 0 ? $total : $size;
+		$navigation->NavPageCount = (int)ceil($total / $navigation->NavPageSize);
+
+		return $navigation;
 	}
 
 	private function includeRequiredModules(): bool

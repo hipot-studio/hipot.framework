@@ -69,6 +69,29 @@ it('returns compiled data managers and rejects empty identifiers', function (): 
 		->and(HiBlock::getDataManagerByHiCode('  '))->toBeFalse();
 });
 
+it('allows legacy subclasses to override lookup methods without return types', function (): void {
+	$legacy = new class extends HiBlock {
+		public static function getHightloadBlockTable(int $hlblockId, string $hiBlockName, bool $returnEntityClass = false)
+		{
+			return parent::getHightloadBlockTable($hlblockId, $hiBlockName, $returnEntityClass);
+		}
+
+		public static function getDataManagerByHiId($hlblockId)
+		{
+			return parent::getDataManagerByHiId($hlblockId);
+		}
+
+		public static function getDataManagerByHiCode(string $hiBlockName)
+		{
+			return parent::getDataManagerByHiCode($hiBlockName);
+		}
+	};
+
+	expect($legacy::getHightloadBlockTable(3, ''))->toBe(HighloadBlockTable::$rows[3])
+		->and($legacy::getDataManagerByHiId(3))->toBe(HighloadBlockTable::$compiledDataClass)
+		->and($legacy::getDataManagerByHiCode(' '))->toBeFalse();
+});
+
 it('adds a highload block with additional fields', function (): void {
 	$result = HiBlock::addHiBlock('Events', 'b_hlbd_events', ['LANG' => ['en' => ['NAME' => 'Events']]]);
 

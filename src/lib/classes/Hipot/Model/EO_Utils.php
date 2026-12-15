@@ -19,6 +19,7 @@ use Bitrix\Main\ORM\Entity;
 use Bitrix\Main\ORM\Fields\ScalarField;
 use Bitrix\Main\ORM;
 use Bitrix\Main\Result;
+use Hipot\Services\BitrixEngine;
 use Hipot\Utils\UUtils;
 use Bitrix\Main\SystemException;
 use stdClass;
@@ -99,39 +100,35 @@ trait EO_Utils
 	/**
 	 * Wraps provided callback with transaction
 	 * @param callable $callback
-	 * @param array $arguments
-	 * @return mixed
+	 * @param mixed ...$arguments
+	 * @return bool Статус Result или bool. Остальные результаты не отменяют транзакцию.
 	 * @throws SqlQueryException
 	 * @throws \Throwable
 	 */
 	public static function wrapTransaction(callable $callback, ...$arguments): bool
 	{
-		$connection = Application::getConnection();
+		$connection = BitrixEngine::getInstance()->connection;
+		$connection->startTransaction();
 
 		try {
-			$connection->startTransaction();
-
 			$result = $callback(...$arguments);
-
-			$isSuccess = true;
-
-			if ($result instanceof Result) {
-				$isSuccess = $result->isSuccess();
-			} elseif (is_bool($result)) {
-				$isSuccess = $result;
-			}
-
-			if ($isSuccess) {
-				$connection->commitTransaction();
-			} else {
-				$connection->rollbackTransaction();
-			}
-
-			return $result;
+			$isSuccess = $result instanceof Result ? $result->isSuccess() : $result !== false;
 		} catch (\Throwable $e) {
-			$connection->rollbackTransaction();
+			try {
+				$connection->rollbackTransaction();
+			} catch (\Throwable $rollbackError) {
+				UUtils::logException($rollbackError);
+			}
 			throw $e;
 		}
+
+		if (!$isSuccess) {
+			$connection->rollbackTransaction();
+			return false;
+		}
+
+		$connection->commitTransaction();
+		return is_scalar($result) ? (bool)$result : true;
 	}
 
 	/**
@@ -174,14 +171,15 @@ trait EO_Utils
 	 * @param array $filter
 	 * @param class-string<\Bitrix\Main\ORM\Data\DataManager> $dm
 	 *
-	 * @return array{'PREV':array{'ID':int}, 'NEXT':array{'ID':int}}
+	 * @return array{PREV:array|false, NEXT:array|false}
 	 */
 	public static function getNextPrevElementsById(int $id, array $order = [], array $select = ['ID'], array $filter = [], $dm = null): array
 	{
 		$dm = $dm ?? static::class;
+		$order = $order ?: ['ID' => 'ASC'];
 
 		// find start pos
-		$connection = Main\Application::getConnection();
+		$connection = BitrixEngine::getInstance()->connection;
 		$tableName = $dm::getTableName();
 		$whereSql = Query::buildFilterSql($dm::getEntity(), $filter);
 		if (empty($whereSql)) {
@@ -207,23 +205,22 @@ trait EO_Utils
 					WHERE `ID` = {$id}")->fetch();
 		} catch (\Throwable $ignore) {
 			UUtils::logException($ignore);
-			$offset = [
-				'rank' => 0
-			];
+			$offset = false;
+		}
+
+		$rank = (int)($offset['rank'] ?? 0);
+		if ($rank <= 0) {
+			return ['PREV' => false, 'NEXT' => false];
 		}
 
 		$getListParams = [
-			'order' => $order,
+			'order'  => $order,
 			'select' => $select,
 			'filter' => $filter,
-			"cache" => ["ttl" => 3600 * 24 * 7, "cache_joins" => true]
+			'limit'  => 4,
+			'offset' => max($rank - 2, 0),
+			'cache'  => ['ttl' => 3600 * 24 * 7, 'cache_joins' => true]
 		];
-		if ((int)$offset['rank'] > 0) {
-			$getListParams += [
-				'limit' => 4,
-				'offset' => max($offset['rank'] - 2, 0),    // to select current and prev
-			];
-		}
 		$list = $dm::getList($getListParams);
 
 		$prev = $next = $iter = false;

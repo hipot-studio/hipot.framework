@@ -19,14 +19,7 @@ final class PhpCacher
 	 * @var \Bitrix\Main\Data\TaggedCache
 	 */
 	private $taggedCache;
-	/**
-	 * @var \Bitrix\Main\Engine\CurrentUser
-	 */
-	private $user;
-	/**
-	 * @var \Bitrix\Main\HttpRequest|\Bitrix\Main\Request
-	 */
-	private $request;
+	private bool $tagCacheStarted = false;
 
 	/**
 	 * Последняя ошибка при попытке записи в кеш
@@ -34,7 +27,7 @@ final class PhpCacher
 	 */
 	public static string $LAST_ERROR = '';
 
-	public function __construct(BitrixEngine $engine, ?CacheEngineInterface $cacheEngine = null)
+	public function __construct(private readonly BitrixEngine $engine, ?CacheEngineInterface $cacheEngine = null)
 	{
 		if ($cacheEngine === null) {
 			$this->cache = clone $engine->cache;
@@ -42,13 +35,12 @@ final class PhpCacher
 			$this->cache = new Cache($cacheEngine);
 		}
 		$this->taggedCache = $engine->taggedCache;
-		$this->user        = $engine->user;
-		$this->request     = $engine->request;
 	}
 
 	public static function getInstance(string $cacheServiceName = ''): self
 	{
-		return new self(BitrixEngine::getInstance(), BitrixEngine::getInstance()->getService($cacheServiceName));
+		$engine = BitrixEngine::getInstance();
+		return new self($engine, $engine->getService($cacheServiceName));
 	}
 
 	/**
@@ -63,9 +55,8 @@ final class PhpCacher
 	 *     BitrixEngine::getInstance()->taggedCache->registerTag("iblock_id_43");  // @see CIBlock::registerWithTagCache($catalog_id);
 	 *     BitrixEngine::getInstance()->taggedCache->registerTag("iblock_id_new");
 	 *
-	 *     // Либо отключить их использование глобальной константой PHPCACHER_TAGGED_CACHE_AUTOSTART = false
-	 *     // или только в конкретном замыкании использовать конструкцию:
-	 *     BitrixEngine::getInstance()->taggedCache->abortTagCache();</code>
+	 *     // Для отключения тегирования одного вызова используйте cacheWithOptions()
+	 *     // с new PhpCacherOptions(taggedCache: false).</code>
 	 * @param string $cacheServiceName '' Использовать DI для службы кэширования (настроить в .settings_extra.php службу 'cache.apc'). Глобально задается
 	 * константой <code>PHPCACHER_DEFAULT_CACHE_SERVICE = 'cache.apc'</code>)
 	 *
@@ -75,71 +66,143 @@ final class PhpCacher
 	 */
 	public static function cache(string $tagName, int $cacheTime, callable $callbackFunction, string $cacheServiceName = '', array $params = [])
 	{
-		$useCacheServiceName = (defined('PHPCACHER_DEFAULT_CACHE_SERVICE') && !empty(PHPCACHER_DEFAULT_CACHE_SERVICE))
-								? PHPCACHER_DEFAULT_CACHE_SERVICE
-								: $cacheServiceName;
-		return self::getInstance($useCacheServiceName)->cacheInternal($tagName, $cacheTime, $callbackFunction, $params);
+		return self::runCache($tagName, $cacheTime, $callbackFunction, $params, $cacheServiceName, null);
 	}
 
-	/**
-	 * @return false|array|mixed
-	 */
-	private function cacheInternal(string $tagName, int $cacheTime, callable $callbackFunction, array $params = [])
+	/** Настройки действуют только на этот вызов и не входят в ключ кеша. */
+	public static function cacheWithOptions(
+		string $tagName,
+		int $cacheTime,
+		callable $callbackFunction,
+		PhpCacherOptions $options,
+		array $params = [],
+	): mixed
 	{
-		// uncomment to debug used engine
-		// d( (fn () => $this->cacheEngine)->call($this->cache) );
+		return self::runCache($tagName, $cacheTime, $callbackFunction, $params, '', $options);
+	}
 
+	/** Регистрирует тег только в активном контексте этого экземпляра. */
+	public function registerTag(string $tag): void
+	{
+		if ($this->tagCacheStarted) {
+			$this->taggedCache->registerTag($tag);
+		}
+	}
+
+	private static function runCache(
+		string $tagName,
+		int $cacheTime,
+		callable $callbackFunction,
+		array $params,
+		string $cacheServiceName,
+		?PhpCacherOptions $options,
+	): mixed
+	{
+		$lastError = '';
 		self::$LAST_ERROR = '';
+		try {
+			$cacher = self::getInstance(self::resolveCacheServiceName($options, $cacheServiceName));
+			return $cacher->cacheInternal($tagName, $cacheTime, $callbackFunction, $params, $options?->taggedCache, $lastError);
+		} finally {
+			// Внутренняя ошибка доступна вызывающему коду до завершения внешнего вызова.
+			self::$LAST_ERROR = $lastError;
+		}
+	}
 
+	private static function resolveCacheServiceName(?PhpCacherOptions $options, string $legacyName = ''): string
+	{
+		if ($options?->cacheServiceName !== null) {
+			return $options->cacheServiceName;
+		}
+		if (defined('PHPCACHER_DEFAULT_CACHE_SERVICE') && !empty(PHPCACHER_DEFAULT_CACHE_SERVICE)) {
+			return PHPCACHER_DEFAULT_CACHE_SERVICE;
+		}
+		return $legacyName;
+	}
+
+	private function cacheInternal(
+		string $tagName,
+		int $cacheTime,
+		callable $callbackFunction,
+		array $params,
+		?bool $taggedCache,
+		string &$lastError,
+	): mixed
+	{
 		if (($tagName = trim($tagName)) == '') {
-			self::$LAST_ERROR = 'BAD TAG NAME ARGUMENT...';
+			$lastError = 'BAD TAG NAME ARGUMENT...';
 			return false;
 		}
 
 		if ($cacheTime < 0) {
-			self::$LAST_ERROR = 'BAD CACHE TIME ARGUMENT...';
+			$lastError = 'BAD CACHE TIME ARGUMENT...';
 			return false;
 		}
 
 		if (!is_callable($callbackFunction)) {
-			self::$LAST_ERROR = 'BAD CALLBACK FUNC ARGUMENT...';
+			$lastError = 'BAD CALLBACK FUNC ARGUMENT...';
 			return false;
 		}
 
-		$cacheId     = 'cacher_' . md5(serialize($params) . $tagName);
+		$cacheId     = self::getCacheId($tagName, $params);
 		$cacheDir    = self::getCacheDir($tagName);
 
 		// clear cache now clear folder
-		if ($this->request->get('clear_cache') === 'Y' && $this->canCurrentUserDropCache()) {
+		if ($this->engine->request?->get('clear_cache') === 'Y' && $this->canCurrentUserDropCache()) {
 			$this->cache->cleanDir($cacheDir);
 		}
 
 		$this->cache->noOutput();
-		$bTaggedCacheUse = (!defined('PHPCACHER_TAGGED_CACHE_AUTOSTART') || PHPCACHER_TAGGED_CACHE_AUTOSTART === true);
+		$taggedCache ??= !defined('PHPCACHER_TAGGED_CACHE_AUTOSTART') || PHPCACHER_TAGGED_CACHE_AUTOSTART === true;
 
-		if ($this->cache->startDataCache($cacheTime, $cacheId, $cacheDir)) {
-			if ($bTaggedCacheUse) {
+		// endDataCache(false) сохраняет начальное значение vars из startDataCache().
+		if (!$this->cache->startDataCache($cacheTime, $cacheId, $cacheDir, false)) {
+			return $this->cache->getVars();
+		}
+
+		try {
+			if ($taggedCache) {
 				$this->taggedCache->startTagCache($cacheDir);
+				$this->tagCacheStarted = true;
 			}
 
 			$params['cacher'] = \WeakReference::create($this);
 			$data = $callbackFunction($params);
 			unset($params['cacher']);
 
-			if ($bTaggedCacheUse) {
-				$this->taggedCache->endTagCache();
+			if ($this->tagCacheStarted) {
+				// Bitrix может извлечь контекст из стека до исключения при записи тегов.
+				$this->tagCacheStarted = false;
+				if ($data === null) {
+					$this->taggedCache->abortTagCache();
+				} else {
+					$this->taggedCache->endTagCache();
+				}
 			}
-
-			if ($data !== null) {
-				$this->cache->endDataCache($data);
-			} else {
+		} catch (\Throwable $error) {
+			if ($this->tagCacheStarted) {
+				$this->tagCacheStarted = false;
+				try {
+					$this->taggedCache->abortTagCache();
+				} catch (\Throwable) {
+					// Продолжаем отмену, сохраняя исходное исключение.
+				}
+			}
+			try {
 				$this->cache->abortDataCache();
-				self::$LAST_ERROR = 'NO DATA PUSH TO CACHE...';
-				return false;
+			} catch (\Throwable) {
+				// Ошибка очистки не должна подменять исходное исключение.
 			}
-		} else {
-			$data = $this->cache->getVars();
+			throw $error;
 		}
+
+		if ($data === null) {
+			$this->cache->abortDataCache();
+			$lastError = 'NO DATA PUSH TO CACHE...';
+			return false;
+		}
+
+		$this->cache->endDataCache($data);
 		return $data;
 	}
 
@@ -163,8 +226,34 @@ final class PhpCacher
 	 */
 	public static function clearDirByTag(string $tagName): void
 	{
-		$cacher = self::getInstance();
+		self::clearDirByTagWithOptions($tagName, null);
+	}
+
+	private static function getCacheId(string $tagName, array $params): string
+	{
+		return 'cacher_' . md5(serialize($params) . $tagName);
+	}
+
+	/** Удаляет один вариант cache() с теми же параметрами на выбранном движке. */
+	public static function clearEntry(string $tagName, array $params = [], ?PhpCacherOptions $options = null): void
+	{
+		$tagName = trim($tagName);
 		$path = self::getCacheDir($tagName);
+		if ($path === false) {
+			return;
+		}
+		$cacher = self::getInstance(self::resolveCacheServiceName($options));
+		$cacher->cache->clean(self::getCacheId($tagName, $params), $path);
+	}
+
+	/** Очищает все варианты параметров в директории на выбранном движке. */
+	public static function clearDirByTagWithOptions(string $tagName, ?PhpCacherOptions $options): void
+	{
+		$path = self::getCacheDir($tagName);
+		if ($path === false) {
+			return;
+		}
+		$cacher = self::getInstance(self::resolveCacheServiceName($options));
 		$cacher->cache->cleanDir($path);
 	}
 
@@ -197,9 +286,9 @@ final class PhpCacher
 	 * При использовании в качестве кеша memcached или APC это будет критичным при сбросе кеша.
 	 *
 	 * @param string $tagName
-	 * @return boolean|string
+	 * @return false|string
 	 */
-	private static function getCacheDir(string $tagName): string
+	private static function getCacheDir(string $tagName): string|false
 	{
 		if (($tagName = trim($tagName)) === '') {
 			return false;
@@ -214,11 +303,11 @@ final class PhpCacher
 	private function canCurrentUserDropCache(): bool
 	{
 		// if cacher used in init.php
-		if (!is_object($this->user)) {
+		if (!is_object($this->engine->user)) {
 			return true;
 		}
 		try {
-			return $this->user->isAdmin();
+			return $this->engine->user->isAdmin();
 		} catch (\Throwable) {
 			// anonymous user
 			return false;

@@ -7,6 +7,9 @@ use Bitrix\Highloadblock\HighloadBlockTable;
 use Bitrix\Main\Loader;
 use Bitrix\Main\UserFieldTable;
 use Hipot\BitrixUtils\HiBlock;
+use Hipot\BitrixUtils\HiBlockApps;
+use Hipot\BitrixUtils\PhpCacher;
+use Hipot\Components\HiblockList;
 
 $fixtureHiBlockId = 0;
 
@@ -177,6 +180,19 @@ it('uses the technical name when localization and properties are not requested',
 it('caches custom settings separately for each highload block', function (): void {
 	$names = [];
 	$ids = [];
+	$rows = [];
+	$handlers = [];
+	$outer = 'hipot_tests/settings/' . bin2hex(random_bytes(8));
+	$events = \Bitrix\Main\EventManager::getInstance();
+	$page = new class extends \Bitrix\Main\Composite\Page {
+		public int $deletions = 0;
+
+		public function delete(): bool
+		{
+			$this->deletions++;
+			return true;
+		}
+	};
 	try {
 		foreach (['first', 'second'] as $value) {
 			$suffix = bin2hex(random_bytes(6));
@@ -194,12 +210,91 @@ it('caches custom settings separately for each highload block', function (): voi
 			expect($dataClass)->not->toBeNull();
 			$added = $dataClass::add(['UF_CODE' => 'example', 'UF_VALUE' => $value]);
 			expect($added->isSuccess())->toBeTrue(implode('; ', $added->getErrorMessages()));
+			$rows[] = (int)$added->getId();
 		}
 
-		expect(\Hipot\BitrixUtils\HiBlockApps::getCustomSettingsList($names[0], 60))->toBe(['example' => 'first'])
-			->and(\Hipot\BitrixUtils\HiBlockApps::getCustomSettingsList($names[1], 60))->toBe(['example' => 'second'])
-			->and(\Hipot\BitrixUtils\HiBlockApps::getCustomSettingsList($names[0], 60))->toBe(['example' => 'first']);
+		HiBlockApps::setSettingsCompositePages($names[0], static fn() => [$page]);
+		foreach (['OnAfterAdd', 'OnAfterUpdate', 'OnAfterDelete'] as $event) {
+			$type = $names[0] . $event;
+			$handlers[$type] = $events->addEventHandler('', $type, [HiBlockApps::class, 'clearCustomSettingsCacheHandler']);
+		}
+		expect(HiBlockApps::getCustomSettingsList($names[0], 60))->toBe(['example' => 'first'])
+			->and(HiBlockApps::getCustomSettingsList($names[1], 60))->toBe(['example' => 'second']);
+		$readOuter = static fn() => PhpCacher::cacheWithOptions(
+			$outer,
+			60,
+			static fn() => HiBlockApps::getCustomSettingsList($names[0], 60)['example'],
+			new \Hipot\BitrixUtils\PhpCacherOptions(taggedCache: true, cacheServiceName: ''),
+		);
+		expect($readOuter())->toBe('first');
+
+		CBitrixComponent::includeComponentClass('hipot:hiblock.list');
+		$warmList = static function (int|string $block): Closure {
+			$component = new HiblockList();
+			$component->initComponent('hipot:hiblock.list', '.default');
+			$component->arParams = $component->onPrepareComponentParams([
+				'HLBLOCK_ID'      => is_int($block) ? $block : '',
+				'HLBLOCK_CODE'    => is_string($block) ? $block : '',
+				'ORDER'           => ['ID' => 'ASC'],
+				'NTOPCOUNT'       => 1,
+				'NAV_TEMPLATE'    => '',
+				'NAV_SHOW_ALWAYS' => 'N',
+				'CACHE_TYPE'      => 'Y',
+				'CACHE_TIME'      => 60,
+				'CACHE_TIME_ORM'  => 0,
+				'SET_CACHE_KEYS'  => ['ITEMS'],
+			]);
+			ob_start();
+			try {
+				$component->executeComponent();
+			} finally {
+				ob_end_clean();
+			}
+			$key = $component->getCacheID();
+			$path = $component->getCachePath();
+			return static fn() => \Bitrix\Main\Data\Cache::createInstance()->initCache(60, $key, $path);
+		};
+		$byId = $warmList($ids[0]);
+		$byName = $warmList($names[0]);
+		$other = $warmList($ids[1]);
+		expect($byId())->toBeTrue()->and($byName())->toBeTrue()->and($other())->toBeTrue();
+
+		$first = HiBlock::getDataManager($ids[0]);
+		$second = HiBlock::getDataManager($ids[1]);
+		$failed = new \Bitrix\Main\ORM\Event($first::getEntity(), 'OnAfterUpdate');
+		$failed->addResult(new \Bitrix\Main\EventResult(\Bitrix\Main\EventResult::ERROR));
+		HiBlockApps::clearCustomSettingsCacheHandler($failed);
+		expect($page->deletions)->toBe(0)->and($byId())->toBeTrue()->and($byName())->toBeTrue();
+		// Второй реестр не подписан. Изменение в БД выявит случайную очистку его кеша.
+		expect($second::update($rows[1], ['UF_VALUE' => 'not cached'])->isSuccess())->toBeTrue();
+		expect($first::update($rows[0], ['UF_VALUE' => 'changed'])->isSuccess())->toBeTrue()
+			->and(HiBlockApps::getCustomSettingsList($names[0], 60))->toBe(['example' => 'changed'])
+			->and(HiBlockApps::getCustomSettingsList($names[1], 60))->toBe(['example' => 'second'])
+			->and($byId())->toBeFalse()->and($byName())->toBeFalse()->and($other())->toBeTrue();
+		if (defined('BX_COMP_MANAGED_CACHE')) {
+			expect($readOuter())->toBe('changed');
+		}
+		$added = $first::add(['UF_CODE' => 'new', 'UF_VALUE' => 'added']);
+		expect($added->isSuccess())->toBeTrue()
+			->and(HiBlockApps::getCustomSettingsList($names[0], 60))->toBe(['example' => 'changed', 'new' => 'added']);
+		expect($first::delete($added->getId())->isSuccess())->toBeTrue()
+			->and(HiBlockApps::getCustomSettingsList($names[0], 60))->toBe(['example' => 'changed'])
+			->and($page->deletions)->toBe(3);
 	} finally {
+		PhpCacher::clearDirByTag($outer);
+		foreach ($handlers as $type => $handler) {
+			$events->removeEventHandler('', $type, $handler);
+		}
+		foreach ($names as $name) {
+			HiBlockApps::setSettingsCompositePages($name, null);
+			PhpCacher::clearEntry(HiBlockApps::CS_CACHE_TAG, ['hiBlockName' => $name]);
+			PhpCacher::clearByManagedTags(HiBlockApps::CS_CACHE_TAG . ':' . $name);
+		}
+		if (!defined('BX_COMP_MANAGED_CACHE')) {
+			foreach (array_merge($names, $ids) as $identifier) {
+				\Bitrix\Main\Data\Cache::createInstance()->cleanDir('/' . SITE_ID . HiBlockApps::listCacheDirectory($identifier));
+			}
+		}
 		foreach ($ids as $id) {
 			HighloadBlockTable::delete($id);
 		}
